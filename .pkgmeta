@@ -1,0 +1,8 @@
+package-as: CCBOAB
+
+move-folders:
+  CCBOAB/CCBOAB: CCBOAB
+
+ignore:
+  - README.md
+  - .github

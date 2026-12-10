@@ -1,0 +1,13 @@
+## Interface: 16001, 120007
+## Title: |cff4fd1c5B.O.A.B.|r |cffe0b04aBag of All Bags|r
+## Notes: All your bags in one window - sorted, grouped and searchable - plus your bank, your other characters' bags and banks and your guild bank from anywhere. Runs on its own or inside Command Center.
+## Author: Fatedfr
+## Version: 1.0.0
+## SavedVariables: CCBOABDB
+## OptionalDeps: CommandCenter
+## IconTexture: Interface\AddOns\CCBOAB\icon.tga
+## X-CommandCenter-Module: 1
+
+Host.lua
+UI.lua
+BOAB.lua
