@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 27) end
+if S.ModuleRev then S:ModuleRev("BiB", 28) end
 local UI = S.UI
 
 local CC = C_Container
@@ -550,7 +550,10 @@ local function makeButton(bag, slot, parent)
   end
   b.bag, b.slot = bag, slot
   b:SetID(slot)
-  if b.SetBagID then pcall(b.SetBagID, b, bag) end
+  -- No SetBagID here: the template keeps the bag in an attribute -> self.bagID, and set from
+  -- addon code that value is tainted, so the game's own right-click "use item" (UseContainerItem)
+  -- was blocked (bug T-0001, ADDON_ACTION_FORBIDDEN 'CCBOAB'). With bagID unset the template
+  -- reads the bag from the parent's ID (holder frames: SetID(bag)), which stays clean.
   -- the template's pieces (named differently across game versions)
   b.bibIcon = region(b, "icon", "IconTexture") or region(b, "Icon", "Icon")
   if not b.bibIcon then b.bibIcon = b:CreateTexture(nil, "BORDER"); b.bibIcon:SetAllPoints() end
@@ -632,10 +635,10 @@ local function paint(b, r, c)
     b.bibFree:SetText((c.empty == "one" and (r.freeCount or 0) > 1) and ("|cff888888" .. r.freeCount .. "|r") or "")
     setEdge(b)                              -- free slots: no border, nothing lit up
     b.bibDim:Hide()
-    b.hasItem = nil
+    b.bibHas = nil
     return
   end
-  b.hasItem = true
+  b.bibHas = true
   b.bibFree:SetText("")
   b.bibIcon:SetTexture(r.icon or QMARK); b.bibIcon:Show()
   b.bibIcon:SetDesaturated(r.locked and true or false)
@@ -2110,7 +2113,7 @@ local function liveButton(bag, slot)
   if b then return b end
   b = makeButton(bag, slot, bankHolder(bag))
   b:HookScript("OnEnter", function(self)
-    if not self.hasItem then return end
+    if not self.bibHas then return end
     local inv = invSlotFor(self.bag, self.slot)
     if inv and GameTooltip.SetInventoryItem and (not GameTooltip:IsShown() or (GameTooltip.NumLines and GameTooltip:NumLines() == 0)) then
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); pcall(GameTooltip.SetInventoryItem, GameTooltip, "player", inv)
