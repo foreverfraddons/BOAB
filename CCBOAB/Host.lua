@@ -2,7 +2,8 @@
 -- on its own otherwise (the Command Center module standard, claude/standalone-module-standard.md).
 --
 -- With Command Center: BOAB.lua runs inside Command Center's S exactly as it did when it lived
--- in its folder as BiB.lua (settings stay in CommandCenterDB.global: bib, bibBank; the tile,
+-- in its folder as BiB.lua (its data - bib, bibBank - is in CCBOABDB.global either way since
+-- rev 29, see "One home" below; the tile,
 -- Tools row, dock icon, Settings section, Guide chapter and /ccenter bib / boab / bank / gbank /
 -- glog keep working).
 -- On its own: this file builds the small part of Command Center it needs (events, messages,
@@ -10,6 +11,183 @@
 local ADDON, own = ...
 own.ADDON = ADDON
 own.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
+-- One home for B.O.A.B.'s data (rev 29): its settings (bib) and the banks / bags / gold it
+-- remembers (bibBank) always live in CCBOABDB.global - with Command Center or without it.
+-- Before rev 29 they lived in CommandCenterDB.global while Command Center ran and in
+-- CCBOABDB.global when it didn't, so turning Command Center off on a character "lost" the
+-- tracked items, boxes, currencies, titles and other characters (user, 2026-12-20). The first
+-- time B.O.A.B. runs inside Command Center, Command Center's copy is merged in once (it is
+-- left as it was). BOAB.lua reads own.store() (nil until CCBOABDB is loaded).
+local function copy(v) if type(v) ~= "table" then return v end local c = {} for k, x in pairs(v) do c[k] = copy(x) end return c end
+local function num(v) return tonumber(v) or 0 end
+-- id lists (tracked items, currencies): keep dst's order, add src's missing ones
+local function union(d, s)
+  d = type(d) == "table" and d or {}
+  if type(s) ~= "table" then return d end
+  local have = {}
+  for _, x in ipairs(d) do have[x] = true end
+  for _, x in ipairs(s) do if not have[x] then have[x] = true; d[#d + 1] = x end end
+  return d
+end
+-- box lists: same name = the same box (items joined); src's other boxes are added with new
+-- ids (ctr.n = the shared box id counter); returns the list and src id -> dst id
+local function mergeBoxes(d, s, ctr)
+  d = type(d) == "table" and d or {}
+  local map = {}
+  if type(s) ~= "table" then return d, map end
+  local byName = {}
+  for _, bx in ipairs(d) do if type(bx) == "table" and bx.name then byName[tostring(bx.name):lower()] = bx end end
+  for _, sb in ipairs(s) do
+    if type(sb) == "table" then
+      local db = sb.name and byName[tostring(sb.name):lower()]
+      if db then
+        db.items = type(db.items) == "table" and db.items or {}
+        db.out = type(db.out) == "table" and db.out or {}
+        for k, v in pairs(type(sb.items) == "table" and sb.items or {}) do if v and not db.out[k] then db.items[k] = true end end
+        for k, v in pairs(type(sb.out) == "table" and sb.out or {}) do if v and not db.items[k] then db.out[k] = true end end
+      else
+        db = copy(sb); ctr.n = ctr.n + 1; db.id = ctr.n
+        d[#d + 1] = db
+        if db.name then byName[tostring(db.name):lower()] = db end
+      end
+      if sb.id ~= nil then map[sb.id] = db.id end
+    end
+  end
+  return d, map
+end
+local function same(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+  for k in pairs(b) do if a[k] == nil then return false end end
+  return true
+end
+local function fillMissing(d, s) for k, v in pairs(s) do if d[k] == nil then d[k] = copy(v) end end end
+-- settings: dst keeps its own choices; where dst only has the default (B.O.A.B. fills every
+-- default on its first run) and src made a choice, src's choice wins (review, rev 29)
+local function takeChoices(d, s, def, skip)
+  for k, v in pairs(s) do
+    if not (skip and skip[k]) then
+      if d[k] == nil then d[k] = copy(v)
+      elseif def and def[k] ~= nil and same(d[k], def[k]) and not same(v, def[k]) then d[k] = copy(v) end
+    end
+  end
+end
+local function remap(list, map)
+  if type(list) ~= "table" then return list end
+  local o = {}
+  for _, x in ipairs(list) do o[#o + 1] = (map[x] ~= nil) and map[x] or x end
+  return o
+end
+-- one remembered bank / character / guild: the newer copy of each part wins
+local function mergeRec(d, s)
+  local hasMoneyAt = s.moneyAt ~= nil or d.moneyAt ~= nil
+  if num(s.at) > num(d.at) then
+    for k, v in pairs(s) do
+      if k ~= "inv" and k ~= "class" and k ~= "rules" and not (hasMoneyAt and (k == "money" or k == "moneyAt")) then d[k] = copy(v) end
+    end
+  end
+  if type(s.inv) == "table" and (type(d.inv) ~= "table" or num(s.inv.at) > num(d.inv.at)) then d.inv = copy(s.inv) end
+  if hasMoneyAt and num(s.moneyAt) > num(d.moneyAt) then d.money, d.moneyAt = s.money, s.moneyAt end
+  fillMissing(d, s)
+end
+function own.MergeStores(dst, src)
+  if type(dst) ~= "table" or type(src) ~= "table" then return dst end
+  local sb = src.bib
+  if type(sb) == "table" then
+    dst.bib = type(dst.bib) == "table" and dst.bib or {}
+    local b = dst.bib
+    -- the box id counter stays above every box id either copy has used
+    local ctr = { n = math.max(num(b.bankBoxNext), num(sb.bankBoxNext)) }
+    local function bump(list) for _, bx in ipairs(type(list) == "table" and list or {}) do if type(bx) == "table" then ctr.n = math.max(ctr.n, num(bx.id)) end end end
+    for _, t in ipairs({ b, sb }) do
+      bump(t.gbankBoxes); bump(t.bankBoxes)
+      for _, r in pairs(type(t.charBank) == "table" and t.charBank or {}) do if type(r) == "table" then bump(r.boxes) end end
+    end
+    for k, v in pairs(sb) do
+      if k == "charBank" and type(v) == "table" then
+        b.charBank = type(b.charBank) == "table" and b.charBank or {}
+        for key, r in pairs(v) do
+          if type(r) == "table" then
+            local d = b.charBank[key]
+            local rv = type(r.view) == "table" and r.view or nil
+            if type(d) ~= "table" then
+              d = copy(r); b.charBank[key] = d
+              local map
+              d.boxes, map = mergeBoxes({}, r.boxes, ctr)
+              if type(d.view) == "table" then
+                d.view.tabOrder = remap(d.view.tabOrder, map)
+                if d.view.tab ~= nil and map[d.view.tab] ~= nil then d.view.tab = map[d.view.tab] end
+              end
+            else
+              d.track = union(d.track, r.track)
+              d.currencies = union(d.currencies, r.currencies)
+              local map
+              d.boxes, map = mergeBoxes(d.boxes, r.boxes, ctr)
+              d.view = type(d.view) == "table" and d.view or {}
+              if rv then
+                if d.view.tabOrder == nil and type(rv.tabOrder) == "table" then d.view.tabOrder = remap(rv.tabOrder, map) end
+                takeChoices(d.view, rv, own.BiBBankDEF, { tab = true, tabOrder = true })
+              end
+              for rk, rvv in pairs(r) do if d[rk] == nil then d[rk] = copy(rvv) end end
+            end
+          end
+        end
+      elseif k == "gbankTrack" then b.gbankTrack = union(b.gbankTrack, v)
+      elseif k == "gbankBoxes" then
+        local gmap
+        b.gbankBoxes, gmap = mergeBoxes(b.gbankBoxes, v, ctr)
+        -- the guild bank's tab order / open tab follow the boxes' new ids
+        local sv = type(sb.gbankView) == "table" and sb.gbankView or nil
+        b.gbankView = type(b.gbankView) == "table" and b.gbankView or {}
+        if sv then
+          if b.gbankView.tabOrder == nil and type(sv.tabOrder) == "table" then b.gbankView.tabOrder = remap(sv.tabOrder, gmap) end
+          if b.gbankView.tab == nil and sv.tab ~= nil then b.gbankView.tab = (gmap[sv.tab] ~= nil) and gmap[sv.tab] or sv.tab end
+          takeChoices(b.gbankView, sv, own.BiBBankDEF, { tab = true, tabOrder = true })
+        end
+      elseif k == "gbankView" then
+        -- (handled with gbankBoxes; only when the source has no guild boxes at all)
+        if type(sb.gbankBoxes) ~= "table" then
+          b.gbankView = type(b.gbankView) == "table" and b.gbankView or {}
+          if type(v) == "table" then takeChoices(b.gbankView, v, own.BiBBankDEF) end
+        end
+      elseif k == "titles" and type(v) == "table" then
+        b.titles = type(b.titles) == "table" and b.titles or {}
+        for tk, tv in pairs(v) do
+          if type(tv) == "table" and type(b.titles[tk]) == "table" then fillMissing(b.titles[tk], tv)
+          elseif b.titles[tk] == nil then b.titles[tk] = copy(tv) end
+        end
+      elseif k ~= "bankBoxNext" then
+        if b[k] == nil then b[k] = copy(v)
+        else
+          local def = own.BiBDEF
+          if def and def[k] ~= nil and same(b[k], def[k]) and not same(v, def[k]) then b[k] = copy(v) end
+        end
+      end
+    end
+    b.bankBoxNext = ctr.n
+  end
+  local sk = src.bibBank
+  if type(sk) == "table" then
+    dst.bibBank = type(dst.bibBank) == "table" and dst.bibBank or {}
+    local st = dst.bibBank
+    for k, v in pairs(sk) do
+      if (k == "chars" or k == "guilds") and type(v) == "table" then
+        st[k] = type(st[k]) == "table" and st[k] or {}
+        for key, r in pairs(v) do
+          if type(r) == "table" then
+            if type(st[k][key]) ~= "table" then st[k][key] = copy(r) else mergeRec(st[k][key], r) end
+          end
+        end
+      elseif k == "account" and type(v) == "table" then
+        if type(st.account) ~= "table" then st.account = copy(v) else mergeRec(st.account, v) end
+      elseif st[k] == nil then st[k] = copy(v) end
+    end
+  end
+  return dst
+end
+local store
+own.store = function() return store end
+
 local CC = _G.CommandCenter
 if type(CC) == "table" and CC.RegisterTool and CC.On and CC.Listen then
   own.withCC = true
@@ -24,8 +202,24 @@ if type(CC) == "table" and CC.RegisterTool and CC.On and CC.Listen then
     end)
     return
   end
-  -- Command Center loaded first (OptionalDeps): run inside it
+  -- Command Center loaded first (OptionalDeps): run inside it - B.O.A.B.'s data still lives
+  -- in CCBOABDB (one home, rev 29), with Command Center's old copy merged in once
   own.S = CC
+  local f = CreateFrame("Frame")
+  f:RegisterEvent("ADDON_LOADED")
+  f:SetScript("OnEvent", function(self, _, name)
+    if name ~= ADDON then return end
+    self:UnregisterEvent("ADDON_LOADED")
+    CCBOABDB = type(CCBOABDB) == "table" and CCBOABDB or {}
+    CCBOABDB.global = type(CCBOABDB.global) == "table" and CCBOABDB.global or {}
+    local g = CCBOABDB.global
+    local cg = CC.db and CC.db.global
+    if not g.ccMerged and type(cg) == "table" then
+      local ok, err = pcall(own.MergeStores, g, cg)
+      if ok then g.ccMerged = (time and time()) or true elseif geterrorhandler then geterrorhandler()(err) end
+    end
+    store = g
+  end)
   return
 end
 
@@ -94,6 +288,7 @@ function S:InitDB()
   db.global = db.global or {}
   for k, v in pairs(S.defaults) do if db.global[k] == nil then db.global[k] = S.Copy(v) end end
   S.db = db
+  store = db.global
 end
 
 local function toggle() if S.ToggleBiB then S:ToggleBiB() end end

@@ -11,14 +11,16 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 28) end
+if S.ModuleRev then S:ModuleRev("BiB", 29) end
 local UI = S.UI
 
 local CC = C_Container
 local HEAD, SEARCH_H, FOOT, BAGBAR_H, HDR_H = 26, 26, 24, 28, 15
 local QMARK = "Interface\\Icons\\INV_Misc_QuestionMark"
 
-local function G() return S.db.global end
+-- B.O.A.B.'s data lives in CCBOABDB.global with or without Command Center (rev 29, Host.lua
+-- own.store); Command Center's own global table only until CCBOABDB has loaded
+local function G() return (own.store and own.store()) or S.db.global end
 local function combat() return InCombatLockdown and InCombatLockdown() end
 local function clean(v) if issecretvalue and issecretvalue(v) then return nil end return v end
 
@@ -42,7 +44,9 @@ local DEF = {
   openVendor = true, openMail = true, openBank = true, openAH = true, openTrade = true,
   bankMemory = true,                 -- remember the bank so it can be seen from anywhere
   bankWindow = true,                 -- at the banker: BiB's bank window instead of the game's
+  ellesmere = true,                  -- with EllesmereUI running: its look (rev 29)
 }
+own.BiBDEF = DEF                       -- for Host.lua's merge (rev 29): a default doesn't beat a choice
 local function copy(v) if type(v) ~= "table" then return v end local c = {} for k, x in pairs(v) do c[k] = copy(x) end return c end
 local function cfg()
   local g = G()
@@ -54,6 +58,102 @@ end
 S.BiBConfig = cfg
 
 function S:BiBIsOn() return S.db ~= nil and cfg().on == true end
+
+---------------------------------------------------------------------------
+-- EllesmereUI's look (rev 29, user 2026-12-22: "Add ellesmere look to match the theme when
+-- ellesmere is enabled"). With EllesmereUI loaded and Look > "Match EllesmereUI's look" on, the
+-- bags and bank windows use its dark panel (EllesmereUI.DARK_BG), its accent colour
+-- (EllesmereUI.ELLESMERE_GREEN - it follows EllesmereUI's theme), its font (EllesmereUI.EXPRESSWAY),
+-- flat dark slots with zoomed icons. Only these windows change - Command Center's theme doesn't.
+-- TH() is what B.O.A.B. draws with everywhere (TH() otherwise).
+---------------------------------------------------------------------------
+local function eui()
+  if rawget(_G, "EUI_CLIENT_BLOCKED") then return nil end
+  local e = rawget(_G, "EllesmereUI")
+  if type(e) ~= "table" or not S.db or cfg().ellesmere == false then return nil end
+  return e
+end
+local euiTheme, euiKey
+local function TH()
+  local base = UI:Theme()
+  local e = eui()
+  if not e then return base end
+  local a = type(e.ELLESMERE_GREEN) == "table" and e.ELLESMERE_GREEN or {}
+  local d = type(e.DARK_BG) == "table" and e.DARK_BG or {}
+  local ar, ag, ab = tonumber(a.r) or 0.05, tonumber(a.g) or 0.82, tonumber(a.b) or 0.62
+  local dr, dg, db = tonumber(d.r) or 0.069, tonumber(d.g) or 0.058, tonumber(d.b) or 0.047
+  local key = string.format("%.3f %.3f %.3f %.3f %.3f %.3f %s", ar, ag, ab, dr, dg, db, tostring(base))
+  if key ~= euiKey then
+    local function up(x) return { math.min(1, dr + x), math.min(1, dg + x), math.min(1, db + x) } end
+    local t = setmetatable({}, { __index = base })
+    t.key, t.name = "ellesmere", "EllesmereUI"
+    t.bg, t.panel, t.panel2 = { dr, dg, db }, up(0.03), up(0.06)
+    t.head1, t.head2 = up(0.035), { dr, dg, db }
+    t.edge, t.line, t.field = { 0.2, 0.2, 0.2 }, { 0.14, 0.14, 0.14 }, { 0.1, 0.1, 0.1 }
+    t.gold, t.live = { ar, ag, ab }, { ar, ag, ab }
+    t.ribbon = { ar * 0.45, ag * 0.45, ab * 0.45 }
+    t.text, t.muted = { 0.95, 0.95, 0.95 }, { 0.62, 0.62, 0.62 }
+    euiTheme, euiKey = t, key
+  end
+  return euiTheme
+end
+local function euiFont()
+  local e = eui()
+  return e and type(e.EXPRESSWAY) == "string" and e.EXPRESSWAY ~= "" and e.EXPRESSWAY or nil
+end
+S.BiBTheme, S.BiBEllesmere = TH, function() return eui() ~= nil end
+-- a B.O.A.B. window's header band, header buttons and title (UI.lua skins those with the theme)
+local styled = {}
+local function styleWindow(w, ownBody)
+  if not w or w.bibStyled then return end
+  w.bibStyled = true
+  -- the body (the bags window paints its own: applyBackground)
+  if not ownBody then
+    local function body(self) local th = TH(); UI.Flat(self, th.bg, 0.97, th.edge, 1, 2) end
+    styled[#styled + 1] = function() body(w) end
+    UI:Skin(w, body)
+  end
+  local function skinHead(self)
+    local th, on = TH(), eui() ~= nil
+    if w.header and UI.Gradient then UI:Gradient(w.header, "VERTICAL", th.head2[1], th.head2[2], th.head2[3], 1, th.head1[1], th.head1[2], th.head1[3], 1) end
+    if w.headCap then for _, k in ipairs({ "TL", "T", "TR" }) do if w.headCap[k] then w.headCap[k]:SetVertexColor(th.head1[1], th.head1[2], th.head1[3]) end end end
+    if w.headLine then
+      if on then w.headLine:SetColorTexture(th.gold[1], th.gold[2], th.gold[3], 0.8) else w.headLine:SetColorTexture(th.edge[1], th.edge[2], th.edge[3], 1) end
+    end
+    for _, hb in ipairs(w.headBtns or {}) do
+      if hb.icon then local col = hb.__hot and th.gold or th.muted; hb.icon:SetVertexColor(col[1], col[2], col[3]) end
+    end
+    local f = euiFont()
+    if w.title then
+      if f then
+        if not w.bibTitleFont then w.bibTitleFont = { w.title:GetFont() } end
+        pcall(w.title.SetFont, w.title, f, 14, "")
+        w.title:SetTextColor(th.text[1], th.text[2], th.text[3])
+      elseif w.bibTitleFont then
+        -- back on the window's own font object (its size / colour follow Command Center again)
+        w.bibTitleFont = nil
+        if UI.fLarge and w.title.SetFontObject then
+          w.title:SetFontObject(UI.fLarge)
+          if UI.fLarge.GetTextColor then local r, g, bb = UI.fLarge:GetTextColor(); if r then w.title:SetTextColor(r, g, bb) end end
+        end
+      end
+    end
+  end
+  styled[#styled + 1] = skinHead
+  -- registered last on the header, so this one is what runs when the theme changes
+  if w.header then UI:Skin(w.header, skinHead) else pcall(skinHead) end
+  for _, hb in ipairs(w.headBtns or {}) do
+    if hb.icon then UI:Skin(hb, function(self) local th = TH(); local col = self.__hot and th.gold or th.muted; self.icon:SetVertexColor(col[1], col[2], col[3]) end) end
+    hb:HookScript("OnEnter", function(self) if eui() and self.icon then local g = TH().gold; self.icon:SetVertexColor(g[1], g[2], g[3]) end end)
+    hb:HookScript("OnLeave", function(self) if eui() and self.icon then local m = TH().muted; self.icon:SetVertexColor(m[1], m[2], m[3]) end end)
+  end
+end
+local function restyleAll() for _, fn in ipairs(styled) do pcall(fn) end end
+S.BiBRestyle = function()
+  restyleAll()
+  if S.RefreshBiB then S:RefreshBiB(true) end
+  if S.RefreshBiBBank then S:RefreshBiBBank() end
+end
 
 ---------------------------------------------------------------------------
 -- Reading the bags
@@ -143,6 +243,7 @@ end
 ---------------------------------------------------------------------------
 local CATS = {
   { id = "new", name = "New items", tip = "Things you just picked up." },
+  { id = "class", name = "Class items", tip = "Your class's reagents and tools (soul shards, totems, poisons, symbols...) and items only your class can use - in a box with your class colour." },
   { id = "equip", name = "Equipment", tip = "Weapons and armour you can wear." },
   { id = "cons", name = "Consumables", tip = "Food, drink, potions, scrolls, bandages..." },
   { id = "quest", name = "Quest items" },
@@ -162,7 +263,20 @@ function S.BiBOrder()
   local c = cfg()
   local out, seen = {}, {}
   for _, id in ipairs(type(c.order) == "table" and c.order or {}) do if CAT_NAME[id] and id ~= "empty" and not seen[id] then seen[id] = true; out[#out + 1] = id end end
-  for _, cat in ipairs(CATS) do if not seen[cat.id] then out[#out + 1] = cat.id end end
+  -- a section that isn't in your saved order yet (new in an update) goes in after the one before
+  -- it in the default order, not to the end
+  for i, cat in ipairs(CATS) do
+    if not seen[cat.id] then
+      seen[cat.id] = true
+      local at = 1
+      for j = i - 1, 1, -1 do
+        local prev = CATS[j].id
+        for k, x in ipairs(out) do if x == prev then at = k + 1 break end end
+        if at > 1 then break end
+      end
+      table.insert(out, at, cat.id)
+    end
+  end
   return out
 end
 function S.BiBMoveSection(id, how)
@@ -177,9 +291,78 @@ function S.BiBMoveSection(id, how)
 end
 S.BiBCategories = CATS
 
+-- Class items (rev 29, user 2026-12-22: "Class related category with class colored border"): your
+-- class's reagents and tools (item ids checked against ForeverDB) and anything whose tooltip says
+-- "Classes: <your class>". Shown in a box with a border in your class colour.
+local CLASS_ITEMS = {
+  WARLOCK = { 6265, 5565, 16583, 5509, 5510, 5511, 5512, 9421, 19004, 19005, 19006, 19007, 19008, 19009, 19010, 19011, 19012, 19013,
+    5232, 16892, 16893, 16895, 16896, 5522, 13602, 13603, 1254, 13699, 13700, 13701 },
+  MAGE = { 17020, 17031, 17032, 5513, 5514, 8007, 8008 },
+  PRIEST = { 17056, 17028, 17029 },
+  PALADIN = { 17033, 21177 },
+  SHAMAN = { 17030, 5175, 5176, 5177, 5178, 17057, 17058 },
+  DRUID = { 17021, 17026, 17034, 17035, 17036, 17037, 17038 },
+  ROGUE = { 5140, 5060, 5530, 6947, 6949, 6950, 8926, 8927, 8928, 2892, 2893, 8984, 8985, 20844, 3775, 3776, 5237, 6951, 9186,
+    10918, 10920, 10921, 10922 },
+}
+local classSet, classOnly = nil, {}
+local function myClass()
+  local ok, name, token = pcall(UnitClass, "player")
+  if ok then return clean(token), clean(name) end
+end
+-- true when the item's tooltip lists your class under "Classes:" (cached per item once known)
+local function forMyClass(id)
+  local v = classOnly[id]
+  if v ~= nil then return v end
+  if not (C_TooltipInfo and C_TooltipInfo.GetItemByID) then classOnly[id] = false; return false end
+  local ok, tip = pcall(C_TooltipInfo.GetItemByID, id)
+  if not ok or type(tip) ~= "table" or type(tip.lines) ~= "table" or #tip.lines < 2 then return false end   -- not loaded yet: ask again later
+  local token, name = myClass()
+  local names = {}
+  if name then names[name] = true end
+  if token and LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[token] then names[LOCALIZED_CLASS_NAMES_MALE[token]] = true end
+  if token and LOCALIZED_CLASS_NAMES_FEMALE and LOCALIZED_CLASS_NAMES_FEMALE[token] then names[LOCALIZED_CLASS_NAMES_FEMALE[token]] = true end
+  local pre = tostring(ITEM_CLASSES_ALLOWED or "Classes: %s"):match("^(.-)%%s") or "Classes: "
+  v = false
+  for _, ln in ipairs(tip.lines) do
+    local t = clean(type(ln) == "table" and ln.leftText)
+    if type(t) == "string" then
+      t = t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+      if t:sub(1, #pre) == pre then
+        for one in t:sub(#pre + 1):gmatch("[^,]+") do
+          if names[(one:gsub("^%s+", ""):gsub("%s+$", ""))] then v = true end
+        end
+        break
+      end
+    end
+  end
+  classOnly[id] = v
+  return v
+end
+local function classItem(r)
+  local id = tonumber(r.id)
+  if not id then return false end
+  if not classSet then
+    local token = myClass()
+    if not token then return false end
+    classSet = {}
+    for _, x in ipairs(CLASS_ITEMS[token] or {}) do classSet[x] = true end
+  end
+  if classSet[id] then return true end
+  return forMyClass(id)
+end
+S.BiBIsClassItem = classItem
+local function classColor()
+  local token = myClass()
+  local cc = token and ((C_ClassColor and C_ClassColor.GetClassColor and C_ClassColor.GetClassColor(token)) or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]))
+  if type(cc) == "table" and tonumber(cc.r) then return { cc.r, cc.g, cc.b } end
+  return { 0.9, 0.75, 0.3 }
+end
+
 local function category(r, c, noNew)
   if r.new and c.newFirst and c.cats.new ~= false and not noNew then return "new" end
   if r.quality == 0 and c.cats.junk ~= false then return "junk" end
+  if c.cats.class ~= false and classItem(r) then return "class" end
   local cl, id = r.classID, "misc"
   if r.quest or cl == 12 then id = "quest"
   elseif cl == 2 or cl == 4 then id = (r.equipLoc and r.equipLoc ~= "" and not tostring(r.equipLoc):find("BAG")) and "equip" or "misc"
@@ -362,6 +545,11 @@ local function sections(list, c, onlyBag)
       elseif c.split then s = sec("bag" .. r.bag, bagName(r.bag), r.bag)
       elseif c.group then
         if r.empty then s = sec("empty", CAT_NAME.empty, 99) else s = sec(r.cat, CAT_NAME[r.cat] or r.cat, ranks[r.cat] or 50) end
+        if r.cat == "class" and not s.color then
+          local _, cname = myClass()
+          s.name = cname and (cname .. " items") or s.name
+          s.color = classColor()
+        end
       else s = sec("all", "", 1) end
       if r.empty then s.empties[#s.empties + 1] = r else s.items[#s.items + 1] = r end
     end
@@ -586,10 +774,42 @@ local function makeButton(bag, slot, parent)
   return b
 end
 
+-- Ctrl+right-click a bag item: track how many you have in the bank window (rev 29). Left to
+-- ItemMenu when it is on with Ctrl as its key (its menu has the same "Track" line). Ctrl makes
+-- it a modified click, so the game doesn't use the item. Runs as PostClick and keeps no state
+-- on the button (writing on a slot button from its click taints the game's "use item").
+local function trackMenu(self, btn)
+  if btn ~= "RightButton" or not (IsControlKeyDown and IsControlKeyDown()) then return end
+  if (IsAltKeyDown and IsAltKeyDown()) or (IsShiftKeyDown and IsShiftKeyDown()) then return end
+  local im = S.ItemMenuIsOn and S:ItemMenuIsOn() and S.ItemMenuCfg and S.ItemMenuCfg()
+  if type(im) == "table" and (im.mod == nil or im.mod == "ctrl") then return end
+  local r = self.rec
+  local id = r and not r.empty and tonumber(r.id)
+  if not id or not S.BiBTrack then return end
+  local on = S.BiBIsTracked(id)
+  local nm = (GII and GII(id)) or ("Item " .. id)
+  UI:Menu(self, {
+    { text = nm, title = true },
+    { text = on and "Stop tracking in the bank window" or "Track how many I have (bottom of the bank window)", func = function()
+      S.BiBTrack(id, not on)
+      S:Print(on and "No longer tracked." or ("Tracked - see the bottom of your bank window (" .. (S.standalone and "/boab bank" or "/ccenter bank") .. ")."))
+    end },
+  })
+end
+-- Slot buttons are only ever made out of combat (rev 29): one made in combat is tainted for the
+-- whole session, so using items from it (or casting a spell on them) is blocked - "can't use
+-- items out of the bags sometimes" (user 2026-12-22; BugGrabber: ADDON_ACTION_FORBIDDEN 'CCBOAB'
+-- UseContainerItem). warmSlots() builds them all ahead; in combat a missing one is skipped and
+-- PLAYER_REGEN_ENABLED lays the window out again.
+local slotsShort = false
 local function getButton(bag, slot)
   local key = bag .. ":" .. slot
   local b = btns[key]
-  if not b then b = makeButton(bag, slot); btns[key] = b end
+  if not b then
+    if combat() then slotsShort = true; return nil end
+    b = makeButton(bag, slot); btns[key] = b
+    b:HookScript("PostClick", trackMenu)
+  end
   return b
 end
 
@@ -603,7 +823,7 @@ local function qColor(q)
 end
 
 local function slotLook(b, c)
-  local th = UI:Theme()
+  local th = TH()
   local nt = b.GetNormalTexture and b:GetNormalTexture()
   if type(nt) ~= "table" or type(nt.SetAlpha) ~= "function" then nt = nil end
   if c.slot == "blizzard" then
@@ -622,7 +842,7 @@ end
 
 local function paint(b, r, c)
   b.rec = r
-  local th = UI:Theme()
+  local th = TH()
   applyRound(b, c.round)
   slotLook(b, c)
   quietTemplate(b)
@@ -639,6 +859,15 @@ local function paint(b, r, c)
     return
   end
   b.bibHas = true
+  local ef = euiFont() or ""
+  if b.bibFontK ~= ef then
+    b.bibFontK = ef
+    local z = ef ~= "" and 0.08 or 0
+    pcall(b.bibIcon.SetTexCoord, b.bibIcon, z, 1 - z, z, 1 - z)
+    pcall(b.bibLvl.SetFont, b.bibLvl, ef ~= "" and ef or "Fonts\\FRIZQT__.TTF", 10, "OUTLINE")
+    if ef ~= "" then pcall(b.bibCount.SetFont, b.bibCount, ef, 11, "OUTLINE")
+    elseif NumberFontNormal and b.bibCount.SetFontObject then pcall(b.bibCount.SetFontObject, b.bibCount, NumberFontNormal) end
+  end
   b.bibFree:SetText("")
   b.bibIcon:SetTexture(r.icon or QMARK); b.bibIcon:Show()
   b.bibIcon:SetDesaturated(r.locked and true or false)
@@ -685,7 +914,7 @@ local function header(i)
 end
 
 local function applyBackground(c)
-  local th = UI:Theme()
+  local th = TH()
   local edge = c.edgeTheme and th.edge or c.edgeColor
   if c.bg == "theme" then
     win.bibTex:Hide()
@@ -793,17 +1022,21 @@ local function layout()
       local h = header(nh)
       h:ClearAllPoints(); h:SetPoint("TOPLEFT", win.content, "TOPLEFT", x0, -y0)
       h:SetWidth(math.max(size, bw * cell - sp))
-      h:SetText(s.name); h:SetTextColor(UI.C(UI:Theme().gold)); h:Show()
+      local ef = euiFont()
+      if ef then pcall(h.SetFont, h, ef, 11, "") else h:SetFontObject(UI.fSmall) end
+      h:SetText(s.name); h:SetTextColor(UI.C(s.color or TH().gold)); h:Show()
     end
     for i, r in ipairs(s.items) do
       local b = getButton(r.bag, r.slot)
-      local col, row = (i - 1) % bw, math.floor((i - 1) / bw)
-      b:SetSize(size, size)
-      b:ClearAllPoints()
-      b:SetPoint("TOPLEFT", win.content, "TOPLEFT", x0 + col * cell, -(y0 + hdrH + row * cell))
-      b:Show()
-      paint(b, r, c)
-      placed[r.bag .. ":" .. r.slot] = true
+      if b then
+        local col, row = (i - 1) % bw, math.floor((i - 1) / bw)
+        b:SetSize(size, size)
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", win.content, "TOPLEFT", x0 + col * cell, -(y0 + hdrH + row * cell))
+        b:Show()
+        paint(b, r, c)
+        placed[r.bag .. ":" .. r.slot] = true
+      end
     end
     return hdrH + math.ceil(#s.items / bw) * cell - sp
   end
@@ -811,21 +1044,47 @@ local function layout()
   local reagent
   for i = #secs, 1, -1 do if secs[i].id == "reagent" then reagent = table.remove(secs, i) end end
   local y = 0
+  -- the class section: full width, in a box with a border in your class colour (rev 29)
+  if not win.classBox then
+    win.classBox = CreateFrame("Frame", nil, win.content)
+    edgeLines(win.classBox)
+    win.classBox.fill = win.classBox:CreateTexture(nil, "BACKGROUND", nil, -8); win.classBox.fill:SetAllPoints()
+  end
+  win.classBox:Hide()
+  local function boxed(s, y0)
+    local inset = 5
+    local h = place(s, 0, y0 + inset, cols)
+    local box, col = win.classBox, s.color or TH().gold
+    box:ClearAllPoints()
+    box:SetPoint("TOPLEFT", win.content, "TOPLEFT", -inset, -y0)
+    box:SetSize(fullW + inset * 2, h + inset * 2)
+    setEdge(box, col[1], col[2], col[3], 0.9)
+    box.fill:SetColorTexture(col[1], col[2], col[3], 0.06)
+    box:Show()
+    return h + inset * 2
+  end
   if c.flow and (c.group or c.split) then
     -- small sections sit side by side
     local x, shelfH = 0, 0
     for _, s in ipairs(secs) do
+     if s.id == "class" then
+      if x > 0 then y = y + shelfH + c.gap; x = 0; shelfH = 0 end
+      y = y + boxed(s, y) + c.gap
+      shelfH = 0; x = 0
+     else
       local bw = math.min(cols, math.max(#s.items, hdrH > 0 and 2 or 1))
       local wpx = bw * cell - sp
       if x > 0 and x + wpx > fullW + 0.5 then y = y + shelfH + c.gap; x = 0; shelfH = 0 end
       local h = place(s, x, y, bw)
       shelfH = math.max(shelfH, h)
       x = x + wpx + math.max(c.gap, sp + 4)
+     end
     end
+    if x == 0 and shelfH == 0 and y > 0 and secs[#secs] and secs[#secs].id == "class" then y = y - c.gap end
     y = y + shelfH
   else
     for i, s in ipairs(secs) do
-      y = y + place(s, 0, y, cols)
+      if s.id == "class" then y = y + boxed(s, y) else y = y + place(s, 0, y, cols) end
       if i < #secs then y = y + c.gap end
     end
   end
@@ -929,7 +1188,7 @@ function refreshBagBar()
   if not c.bagBar then return end
   win.bagBar:ClearAllPoints()
   win.bagBar:SetPoint("TOPLEFT", c.pad, -(HEAD + 6 + (c.search and SEARCH_H or 0)))
-  local th = UI:Theme()
+  local th = TH()
   for i, bag in ipairs(bagList()) do
     local b = bagBtns[i]
     if not b then
@@ -1047,9 +1306,10 @@ local function sortMenu(self)
   UI:Menu(self, items)
 end
 
-local function build()
+local function build(hidden)
   local c = cfg()
   win = UI:Window("CC_BiB", "B.O.A.B.", 400, 300, { header = HEAD })
+  if hidden then win:Hide() end              -- built ahead to make the slots (warmSlots)
   win:SetFrameStrata("MEDIUM")
   win.bibTex = win:CreateTexture(nil, "BACKGROUND", nil, -6)
   win.bibTex:SetPoint("TOPLEFT", 3, -3); win.bibTex:SetPoint("BOTTOMRIGHT", -3, 3)
@@ -1107,6 +1367,7 @@ local function build()
     if PlaySound and SOUNDKIT and SOUNDKIT.IG_BACKPACK_CLOSE then PlaySound(SOUNDKIT.IG_BACKPACK_CLOSE) end
   end)
   if S.BiBOnBuild then pcall(S.BiBOnBuild, win) end
+  styleWindow(win, true)
   -- new-item glow pulse, and catch-up refreshes
   local acc, t = 0, 0
   win:HookScript("OnUpdate", function(_, el)
@@ -1123,6 +1384,17 @@ local function build()
   end)
 end
 S.BiBBuild = function() if not win then build() end return win end
+-- every slot button the bags can need, made now while out of combat (rev 29, see getButton)
+local function warmSlots()
+  if not S.db or not S:BiBIsOn() then return end
+  if combat() then slotsShort = true return end          -- PLAYER_REGEN_ENABLED tries again
+  if not win then build(true) end
+  for _, bag in ipairs(bagList()) do
+    for slot = 1, numSlots(bag) do getButton(bag, slot) end
+  end
+  slotsShort = false
+end
+S.BiBWarmSlots = warmSlots
 
 local function askOn(after)
   UI:Confirm("B.O.A.B. (Bag of All Bags) puts all your bags in one window - sorted, grouped and styled your way.\n\nTurn it on? It takes over the game's bag windows (you can turn it off again in Settings).", function()
@@ -1236,7 +1508,15 @@ S:On("GET_ITEM_INFO_RECEIVED", function()
   dirty(true)
 end)
 S:On("PLAYER_MONEY", function() if win and win:IsShown() then win.gold:SetText(cfg().gold and moneyText() or "") end end)
-S:On("PLAYER_REGEN_ENABLED", function() if win and win:IsShown() then S:RefreshBiB(true) end end)
+S:On("PLAYER_REGEN_ENABLED", function()
+  local short = slotsShort
+  if short then pcall(warmSlots) end
+  -- slots skipped in combat: lay out again now, or (window closed) the next time it opens
+  if short or (win and win:IsShown()) then S:RefreshBiB(true) end
+end)
+-- make the slot buttons after logging in / zoning and when a bag is put on (out of combat only)
+S:On("PLAYER_ENTERING_WORLD", function() C_Timer.After(1, function() pcall(warmSlots) end) end)
+S:On("BAG_CONTAINER_UPDATE", function() C_Timer.After(0.2, function() pcall(warmSlots) end) end)
 
 local autoOpened = false
 local function openFor(key)
@@ -1343,6 +1623,11 @@ function S:ShowBiBOptions(tab)
   slider(p, "slotAlpha", "Slot opacity", 0, 1, 0.05, function(v) return string.format("%d%%", v * 100 + 0.5) end)
   local RN = { [0] = "Square", "Slight", "Soft", "Round", "Rounder", "Circle" }
   slider(p, "round", "Slot roundness", 0, 5, 1, function(v) return RN[math.floor(v + 0.5)] or "" end)
+  local euiCb = UI:Check(p, "Match EllesmereUI's look (when EllesmereUI is on)", cfg().ellesmere ~= false, function(v)
+    cfg().ellesmere = v; if S.BiBRestyle then S.BiBRestyle() end
+  end, "With EllesmereUI running, the bags and bank windows use its dark panel, its accent colour, its font and flat slots.")
+  euiCb:SetPoint("TOPLEFT", 0, y); y = y - 24
+  ctl[#ctl + 1] = function() euiCb:SetChecked(cfg().ellesmere ~= false) end
   ctl[#ctl + 1] = function() sw1.Refresh(); sw2.Refresh(); sw3.Refresh(); eTheme:SetChecked(cfg().edgeTheme) end
 
   -- Sorting -----------------------------------------------------------
@@ -1783,6 +2068,7 @@ end
 local TAB_H = 24
 local unpack = unpack or table.unpack
 local BANK_DEF = { sort = "type", desc = false, group = "sections", tab = "main", free = "one" }
+own.BiBBankDEF = BANK_DEF
 -- guild banks have their own sorting, boxes, tabs and tracked items (separate from yours)
 local function isGuildView() return type(bankView) == "string" and bankView:find("^guild:") ~= nil end
 S.BiBBankIsGuildView = isGuildView
@@ -1997,7 +2283,7 @@ local function updateDrag(force)
   local key = tostring(id)
   if key == lastDragKey and not force then return end
   lastDragKey = key
-  local th = UI:Theme()
+  local th = TH()
   for _, f in ipairs(bankBoxFrames) do
     if f.catch then
       if id and f:IsShown() and f.box then
@@ -2111,6 +2397,7 @@ local function liveButton(bag, slot)
   local key = bag .. ":" .. slot
   local b = liveBtns[key]
   if b then return b end
+  if combat() then bankWin.combatPending = true; return nil end   -- never made in combat (rev 29, see getButton)
   b = makeButton(bag, slot, bankHolder(bag))
   b:HookScript("OnEnter", function(self)
     if not self.bibHas then return end
@@ -2282,7 +2569,7 @@ local function startTabDrag(t)
     tabMarker.tex = tabMarker:CreateTexture(nil, "OVERLAY"); tabMarker.tex:SetAllPoints()
     tabMarker:SetScript("OnUpdate", function() placeMarker() end)
   end
-  local g = UI:Theme().gold
+  local g = TH().gold
   tabMarker.tex:SetColorTexture(g[1], g[2], g[3], 1)
   tabMarker:Show(); placeMarker()
 end
@@ -2302,10 +2589,12 @@ end
 
 ---------------------------------------------------------------------------
 -- Tracked items: how many you have, along the bottom of the bank window.
--- Added with ItemMenu ("Track in BiB's bank" - only when BiB is on), the bank's own
--- right-click menu, or by dropping an item on the bottom of the window.
+-- Added with the bank's own right-click menu (Ctrl+right-click at the banker), Ctrl+right-click
+-- in the bags (rev 29), ItemMenu ("Track in B.O.A.B.'s bank", inside Command Center), or by
+-- dropping an item on the bottom of the window. With nothing tracked a hint line shows there
+-- (rev 29; right-click it -> cfg().trackHint = false).
 ---------------------------------------------------------------------------
-local TRACK_CELL, TRACK_ROW = 72, 26
+local TRACK_CELL, TRACK_ROW, TRACK_HINT = 72, 26, 20
 -- guild = true: the guild bank's own list (the window passes isGuildView(); ItemMenu = yours)
 local function trackList(guild)
   local c = cfg()
@@ -2421,7 +2710,16 @@ local function layoutTrack(bankCounts, isMe, w)
   local l = trackList(isGuildView())
   local strip = bankWin.track
   for i = #l + 1, #trackCells do trackCells[i]:Hide() end
-  if #l == 0 then strip:Hide() return 0 end
+  if #l == 0 then
+    -- nothing tracked: one quiet line saying how to add some (right-click it to hide it, rev 29)
+    if cfg().trackHint == false then strip:Hide() return 0 end
+    strip.hint:SetText(isGuildView() and "Track how many the guild has: Ctrl+right-click an item above, or drag one onto this line"
+      or "Track how many you have: Ctrl+right-click an item (here or in your bags), or drag one onto this line")
+    strip.hint:Show(); strip.hintBtn:Show()
+    strip:SetHeight(TRACK_HINT); strip:Show()
+    return TRACK_HINT
+  end
+  strip.hint:Hide(); strip.hintBtn:Hide()
   -- each cell is only as wide as its icon + number (so the hover box hugs it)
   local x, row = 0, 0
   for i, id in ipairs(l) do
@@ -2493,7 +2791,7 @@ function S:RefreshBiBBank()
   if not bankWin then return end
   local c = cfg()
   local v, boxes = bcfg()
-  local th = UI:Theme()
+  local th = TH()
   local who = bankView or charKey()
   -- at the banker, your own bank is live (real slots you can use); anywhere else it's the saved copy
   local live = bankOpen and who == charKey()
@@ -2582,13 +2880,15 @@ function S:RefreshBiBBank()
         drawn = drawn + 1
         if r.live then
           local b = liveButton(r.bag, r.slot)
-          liveUsed[b] = true
-          b:SetSize(size, size)
-          b:ClearAllPoints(); b:SetPoint("TOPLEFT", bankWin.child, "TOPLEFT", x0 + col * (size + sp), -(y + row * (size + sp)))
-          b:SetFrameLevel(bankWin.child:GetFrameLevel() + 3)
-          paint(b, r, pc)
-          b.bibDim:SetShown((not r.empty) and not bankMatch(r))
-          b:Show()
+          if b then
+            liveUsed[b] = true
+            b:SetSize(size, size)
+            b:ClearAllPoints(); b:SetPoint("TOPLEFT", bankWin.child, "TOPLEFT", x0 + col * (size + sp), -(y + row * (size + sp)))
+            b:SetFrameLevel(bankWin.child:GetFrameLevel() + 3)
+            paint(b, r, pc)
+            b.bibDim:SetShown((not r.empty) and not bankMatch(r))
+            b:Show()
+          end
         else
         n = n + 1
         local b = bankButton(n)
@@ -2941,10 +3241,10 @@ function S.BiBAddTitleEdit(f, onClick)
   b.icon = UI:Icon(b, "edit", 12); b.icon:SetPoint("CENTER")
   UI:Skin(b, function(self, th) self.icon:SetVertexColor(th.muted[1], th.muted[2], th.muted[3], 1) end)
   b:SetScript("OnEnter", function(self)
-    local g = UI:Theme().gold; self.icon:SetVertexColor(g[1], g[2], g[3], 1)
+    local g = TH().gold; self.icon:SetVertexColor(g[1], g[2], g[3], 1)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:AddLine("Rename this window"); GameTooltip:AddLine("|cff888888Leave it empty to go back to the usual name.|r"); GameTooltip:Show()
   end)
-  b:SetScript("OnLeave", function(self) local m = UI:Theme().muted; self.icon:SetVertexColor(m[1], m[2], m[3], 1); GameTooltip:Hide() end)
+  b:SetScript("OnLeave", function(self) local m = TH().muted; self.icon:SetVertexColor(m[1], m[2], m[3], 1); GameTooltip:Hide() end)
   b:SetScript("OnClick", function() if onClick then onClick() end end)
   f.titleEdit = b
   return b
@@ -2996,6 +3296,19 @@ local function buildBank()
   tk:EnableMouse(true)
   tk:SetScript("OnReceiveDrag", function() dropTrack() end)
   tk:SetScript("OnMouseUp", function() if dragId() then dropTrack() end end)
+  tk.hint = UI:Text(tk, "", "small", "LEFT"); tk.hint:SetPoint("LEFT", 2, -1); tk.hint:SetPoint("RIGHT", -2, -1)
+  if tk.hint.SetWordWrap then tk.hint:SetWordWrap(false) end
+  tk.hint:SetTextColor(0.55, 0.55, 0.55); tk.hint:Hide()
+  local hb = CreateFrame("Button", nil, tk)
+  hb:SetAllPoints(); hb:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  hb:SetScript("OnReceiveDrag", function() dropTrack() end)
+  hb:SetScript("OnClick", function(self, btn)
+    if dragId() then dropTrack() return end
+    if btn ~= "RightButton" then return end
+    UI:Menu(self, { { text = "Tracked items", title = true },
+      { text = "Hide this hint", tip = "Tracked items still show here once you track one.", func = function() cfg().trackHint = false; S:RefreshBiBBank() end } })
+  end)
+  hb:Hide(); tk.hintBtn = hb
   tk:Hide()
   bankWin.track = tk
   -- drop strip: track a dragged item
@@ -3092,6 +3405,7 @@ local function buildBank()
     -- closing BiB's bank at the banker ends the visit, like closing the game's bank
     if bankOpen and S.BiBBankTakingOver and S.BiBBankTakingOver() and S.BiBEndBankVisit then S.BiBEndBankVisit() end
   end)
+  styleWindow(bankWin)
 end
 
 ---------------------------------------------------------------------------
@@ -3292,6 +3606,7 @@ function S:ToggleBiBGuildLog()
   if logWin and logWin:IsShown() then logWin:Hide() return end
   if not logWin then
     logWin = UI:Window("CC_BiBGuildLog", "Guild bank log", 460, 420)
+    styleWindow(logWin)
     logWin:SetFrameStrata("HIGH")
     logWin.rows = {}
     logWin.whichBtn = UI:Button(logWin, "Show: All tabs", 160, 20, function(self) logMenu(self) end, "Pick a tab, all tabs, or the gold log.")
@@ -3440,6 +3755,7 @@ local function extrasSection()
     if kwin and kwin:IsShown() then kwin:Hide() return end
     if not kwin then
       kwin = UI:Window("CC_BiBKeys", "Keys", 320, 160)
+      styleWindow(kwin)
       kwin:SetFrameStrata("HIGH")
       kwin.rows = {}
       kwin.empty = UI:Text(kwin, "|cff888888You don't have any keys.|r", "small", "CENTER"); kwin.empty:SetPoint("TOP", 0, -56)
@@ -3769,11 +4085,11 @@ local function extrasSection()
     ch.icon = UI:Icon(ch, "roster", 14); ch.icon:SetPoint("CENTER")
     UI:Skin(ch, function(self, th) self.icon:SetVertexColor(th.muted[1], th.muted[2], th.muted[3], 1) end)
     ch:SetScript("OnEnter", function(self)
-      local g = UI:Theme().gold; self.icon:SetVertexColor(g[1], g[2], g[3], 1)
+      local g = TH().gold; self.icon:SetVertexColor(g[1], g[2], g[3], 1)
       GameTooltip:SetOwner(self, "ANCHOR_TOP"); GameTooltip:AddLine("Your other characters")
       GameTooltip:AddLine("|cff888888Click to open one's bags as they were the last time you played them.|r", nil, nil, nil, true); GameTooltip:Show()
     end)
-    ch:SetScript("OnLeave", function(self) local m = UI:Theme().muted; self.icon:SetVertexColor(m[1], m[2], m[3], 1); GameTooltip:Hide() end)
+    ch:SetScript("OnLeave", function(self) local m = TH().muted; self.icon:SetVertexColor(m[1], m[2], m[3], 1); GameTooltip:Hide() end)
     ch:SetScript("OnClick", function(self) charsMenu(self) end)
     w.charsBtn = ch
     w.gold:ClearAllPoints(); w.gold:SetPoint("BOTTOMRIGHT", w, "BOTTOMRIGHT", -46, 8)
