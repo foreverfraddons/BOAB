@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 33) end
+if S.ModuleRev then S:ModuleRev("BiB", 34) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -46,6 +46,7 @@ local DEF = {
   bankWindow = true,                 -- at the banker: BiB's bank window instead of the game's
   ellesmere = true,                  -- with EllesmereUI running: its look (rev 29)
   hearth = "bar",                    -- the hearthstone's own button: bar (the active bar) / title / foot / tile / off
+  barTimers = "strip",               -- the active bar's buff times: strip (under the icon) / one (one number at a time) / wide (beside it)
 }
 own.BiBDEF = DEF                       -- for Host.lua's merge (rev 29): a default doesn't beat a choice
 local function copy(v) if type(v) ~= "table" then return v end local c = {} for k, x in pairs(v) do c[k] = copy(x) end return c end
@@ -1130,14 +1131,35 @@ do
   }) do for _, id in ipairs(ids) do FOOD[id] = spell end end
   -- sharpening stones, weightstones, oils, poisons: they go on your weapon, not on you
   for _, id in ipairs({ 2862, 2863, 2871, 2892, 2893, 3239, 3240, 3241, 3775, 3776, 3824, 3829, 5237, 6947, 6949, 6950, 6951, 7964, 7965, 8926, 8927, 8928, 8984, 8985, 9186, 10918, 10920, 10921, 10922, 12404, 12643, 18262, 20744, 20745, 20748, 20749, 20750, 20844, 23122, 23123, 217345, 217346, 217347, 226374, 234444, 287978, 287980 }) do WEAPON[id] = true end
-  local BAR_H, TILE_W = 38, 42
+  local BAR_H = 38
   local cards, used, want, overs = {}, {}, {}, {}
   local READY, WAIT, OFF = { 0.5, 0.86, 0.35 }, { 1, 0.82, 0 }, { 1, 0.3, 0.25 }
+  local LOW = { 1, 0.6, 0.2 }               -- a buff about to run out (yellow is for cooldowns)
+  local WHITE, GREY = { 1, 1, 1 }, { 0.72, 0.72, 0.72 }
+  local quiet = {}                          -- slot buttons whose own cooldown number is switched off
   HS.items = {}
 
   function HS.mode()
     local m = cfg().hearth
     return (m == "title" or m == "foot" or m == "tile" or m == "off") and m or "bar"
+  end
+  -- how the tiles show their times (user's pick 2026-12-23: strip by default, one / wide as options)
+  function HS.timers()
+    local m = cfg().barTimers
+    return (m == "one" or m == "wide") and m or "strip"
+  end
+  local style = "strip"                     -- the one drawn now (wide needs the room for a tile)
+  local function tileSize(inner)
+    local m = HS.timers()
+    if m == "wide" and inner < 102 then m = "strip" end
+    style = m
+    if m == "wide" then return 102, BAR_H elseif m == "strip" then return BAR_H, BAR_H + 14 end
+    return BAR_H, BAR_H
+  end
+  -- the game writes a number of its own on cooldowns ("Show Numbers for Cooldowns"): not on the bar,
+  -- which has its own - two on top of each other can't be read
+  local function numbers(cool, on)
+    if cool and cool.SetHideCountdownNumbers then pcall(cool.SetHideCountdownNumbers, cool, not on) end
   end
   -- the secure left-click buttons come off the window
   function HS.release()
@@ -1214,6 +1236,7 @@ do
   local function reset()
     HS.release()
     for _, b in ipairs(used) do b:SetHitRectInsets(0, 0, 0, 0); b:SetParent(holder(b.bag)) end
+    for i = #quiet, 1, -1 do numbers(quiet[i], true); quiet[i] = nil end
     wipe(used); wipe(want)
     for _, f in pairs(cards) do f:Hide() end
     HS.rec, HS.main = nil, nil
@@ -1383,9 +1406,16 @@ do
     st, du = ok and clean(st) or nil, ok and clean(du) or nil
     if type(st) ~= "number" or type(du) ~= "number" or st <= 0 or du <= 2 then return nil end
     local t = st + du - GetTime()
-    return t > 0 and t or nil
+    if t > 0 then return t, st, du end
   end
-  local function short(t)
+  -- a cooldown: 1:48 while it's short enough to watch
+  local short
+  local function clock(t)
+    t = math.ceil(t)
+    if t >= 60 and t < 600 then return string.format("%d:%02d", math.floor(t / 60), t % 60) end
+    return short(t)
+  end
+  function short(t)
     if t >= 5400 then return math.floor(t / 3600 + 0.5) .. "h" end
     if t >= 60 then return math.ceil(t / 60) .. "m" end
     return math.ceil(t) .. "s"
@@ -1477,6 +1507,7 @@ do
     b:SetHitRectInsets(-x, -math.max(0, w - x - size), -y, -math.max(0, h - y - size))
     b:Show()
     paint(b, r, cfg())
+    if b.bibCool and (f.kind == "item" or f.kind == "bar") then numbers(b.bibCool, false); quiet[#quiet + 1] = b.bibCool end
     placed[r.bag .. ":" .. r.slot] = true
     used[#used + 1] = b
     return b
@@ -1522,13 +1553,19 @@ do
     f.kind = "item"
     if not f.top then
       f.name:Hide(); f.home:Hide(); f.state:Hide()
-      f.icon = f:CreateTexture(nil, "ARTWORK"); f.icon:SetPoint("TOPLEFT", 2, -2); f.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+      f.icon = f:CreateTexture(nil, "ARTWORK"); f.icon:SetPoint("TOPLEFT", 2, -2); f.icon:SetSize(BAR_H - 4, BAR_H - 4)
       f.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
       -- texts and the coloured edge sit above the slot button
-      f.top = CreateFrame("Frame", nil, f); f.top:SetAllPoints()
+      f.top = CreateFrame("Frame", nil, f); f.top:SetPoint("TOPLEFT"); f.top:SetSize(BAR_H, BAR_H)
       edgeLines(f.top)
-      f.time = f.top:CreateFontString(nil, "OVERLAY", nil, 7); f.time:SetPoint("TOP", 0, -3)
-      f.cd = f.top:CreateFontString(nil, "OVERLAY", nil, 7); f.cd:SetPoint("CENTER", 0, -1)
+      f.strip = f:CreateTexture(nil, "ARTWORK"); f.strip:SetPoint("TOPLEFT", 1, -BAR_H); f.strip:SetPoint("BOTTOMRIGHT", -1, 1)
+      f.time = f.top:CreateFontString(nil, "OVERLAY", nil, 7)
+      f.cd = f.top:CreateFontString(nil, "OVERLAY", nil, 7)
+      f.what = f.top:CreateFontString(nil, "OVERLAY", nil, 7)       -- "wide": the words in front of the times
+      f.what2 = f.top:CreateFontString(nil, "OVERLAY", nil, 7)
+      -- a worn trinket has no slot button to show its cooldown on
+      local okc, cool = pcall(CreateFrame, "Cooldown", nil, f, "CooldownFrameTemplate")
+      if okc and cool then f.cool = cool; cool:ClearAllPoints(); cool:SetAllPoints(f.icon); cool:Hide(); numbers(cool, false) end
       f.n = f.top:CreateFontString(nil, "OVERLAY", nil, 7); f.n:SetPoint("BOTTOMRIGHT", -3, 3)
       -- (only reached when nothing lies on top: an item you've run out of, or in a fight)
       f:EnableMouse(true)
@@ -1550,9 +1587,19 @@ do
       end)
     end
     local font = euiFont() or "Fonts\\FRIZQT__.TTF"
-    if f.fontK ~= font then
-      f.fontK = font
-      for fs, size in pairs({ [f.time] = 10, [f.cd] = 12, [f.n] = 11 }) do
+    local m = style
+    if f.fontK ~= font .. m then
+      f.fontK = font .. m
+      f.style = m
+      f.time:ClearAllPoints(); f.cd:ClearAllPoints(); f.what:ClearAllPoints(); f.what2:ClearAllPoints()
+      if m == "wide" then
+        f.what:SetPoint("LEFT", f, "LEFT", BAR_H + 5, 0); f.what2:SetPoint("LEFT", f, "LEFT", BAR_H + 5, -7)
+      else
+        f.cd:SetPoint("CENTER", f.top, "CENTER", 0, 4)
+        if m == "strip" then f.time:SetPoint("CENTER", f.strip, "CENTER", 0, 0) else f.time:SetPoint("CENTER", f.top, "CENTER", 0, 4) end
+      end
+      f.lines = nil
+      for fs, size in pairs({ [f.time] = m == "one" and 13 or 11, [f.cd] = m == "wide" and 11 or 13, [f.n] = 11, [f.what] = 10, [f.what2] = 10 }) do
         fs:SetFont("Fonts\\FRIZQT__.TTF", size, "OUTLINE")          -- (always loads; then the look's own)
         pcall(fs.SetFont, fs, font, size, "OUTLINE")
       end
@@ -1560,30 +1607,69 @@ do
     f.top:SetFrameLevel(f:GetFrameLevel() + 6)
     return f
   end
+  local function put(fs, text, col)
+    fs:SetText(text or "")
+    if col then fs:SetTextColor(col[1], col[2], col[3]) end
+  end
   texts = function(t)
     local f = t.f
     local up, secs = buff(t.id)
     local warn = HS.warns(t.e)
-    local cd = cooldown(t.id)
+    local cd, st, du = cooldown(t.id)
     t.up, t.secs, t.cd, t.missing = up, secs, cd, warn and up == false
     -- the buff: time left, "ON" (no time known), or OFF when it should be there
-    local th, col = TH(), nil
-    if up then
-      col = secs and secs < 300 and WAIT or READY
-      f.time:SetText(secs and short(secs) or "ON")
-    elseif t.missing then col = OFF; f.time:SetText("OFF")
-    else f.time:SetText("") end
-    if col then f.time:SetTextColor(col[1], col[2], col[3]) end
-    if t.missing then setEdge(f.top, OFF[1], OFF[2], OFF[3], 1)
-    elseif up then setEdge(f.top, col[1], col[2], col[3], 0.9)
-    else setEdge(f.top, th.edge[1], th.edge[2], th.edge[3], 0) end
-    f.cd:SetText(cd and short(cd) or ""); f.cd:SetTextColor(1, 0.9, 0.5)
+    local col = up and (secs and secs < 300 and LOW or READY) or t.missing and OFF or nil
+    local btext = up and (secs and short(secs) or "ON") or t.missing and "OFF" or nil
+    if col then setEdge(f.top, col[1], col[2], col[3], t.missing and 1 or 0.9)
+    else local th = TH(); setEdge(f.top, th.edge[1], th.edge[2], th.edge[3], 0) end
     -- how many: every stack together (worn trinkets and other single things: no number)
     local cl = class(t.id)
     local none = t.total == 0 and not t.worn
-    f.n:SetText((none or t.total > 1 or (cl == 0 and t.total > 0)) and tostring(t.total) or "")
-    if none then f.n:SetTextColor(OFF[1], OFF[2], OFF[3]) else f.n:SetTextColor(1, 1, 1) end
+    put(f.n, (none or t.total > 1 or (cl == 0 and t.total > 0)) and tostring(t.total) or "", none and OFF or WHITE)
     if f.slotBtn then f.slotBtn.bibCount:SetText("") end       -- (that one is just this stack)
+    -- the cooldown's shade on worn trinkets
+    if f.cool then
+      if cd and not f.slotBtn and cfg().cool then
+        if f.coolAt ~= st + du then f.coolAt = st + du; pcall(f.cool.SetCooldown, f.cool, st, du) end
+        f.cool:Show()
+      else f.coolAt = nil; f.cool:Hide() end
+    end
+    local m = f.style
+    f.strip:SetShown(m == "strip")
+    if m == "wide" then
+      -- beside the icon, two lines at most: buff, none left, cooldown
+      local w1, t1, c1, w2, t2, c2
+      local function line(w, x, c)
+        if not w1 then w1, t1, c1 = w, x, c elseif not w2 then w2, t2, c2 = w, x, c end
+      end
+      if btext then line("Buff", btext, col) end
+      if none then line("None left", "", OFF) end
+      if cd then line("CD", clock(cd), WAIT) end
+      if not w1 then line("Ready", "", READY) end
+      local lines = w2 and 2 or 1
+      if f.lines ~= lines then
+        f.lines = lines
+        f.what:ClearAllPoints(); f.what:SetPoint("LEFT", f, "LEFT", BAR_H + 5, lines == 2 and 7 or 0)
+        f.time:ClearAllPoints(); f.time:SetPoint("RIGHT", f, "RIGHT", -6, lines == 2 and 7 or 0)
+        f.cd:ClearAllPoints(); f.cd:SetPoint("RIGHT", f, "RIGHT", -6, -7)
+      end
+      put(f.what, w1, t1 == "" and c1 or GREY); put(f.time, t1, c1)
+      put(f.what2, w2, t2 == "" and c2 or GREY); put(f.cd, t2, c2)
+      return
+    end
+    put(f.what, ""); put(f.what2, "")
+    if m == "one" then
+      -- one number: the buff while it's up, then the cooldown, then OFF ("ON" gives way to a real time)
+      if btext and up and (secs or not cd) then put(f.time, btext, col); put(f.cd, "")
+      elseif cd then
+        put(f.time, ""); put(f.cd, clock(cd), WAIT)
+        if not col then setEdge(f.top, WAIT[1], WAIT[2], WAIT[3], 0.9) end
+      else put(f.time, btext, col); put(f.cd, "") end
+      return
+    end
+    -- the cooldown on the icon, the buff on the strip under it
+    put(f.cd, cd and clock(cd), WAIT); put(f.time, btext, col)
+    if col then f.strip:SetColorTexture(col[1] * 0.25, col[2] * 0.25, col[3] * 0.25, 1) else f.strip:SetColorTexture(0, 0, 0, 0.25) end
   end
   function HS.tipLines(t)
     if not t.f then return end
@@ -1602,6 +1688,8 @@ do
     local n = #HS.items
     if not stone and n == 0 then return 0 end
     local pad, inner = cfg().pad, w - GEAR
+    local tw, tall = tileSize(inner)
+    local TILE_W = tw + 4
     local first = math.max(0, math.floor((inner - (stone and 130 or -4)) / TILE_W))
     local perRow = math.max(1, math.floor((inner + 4) / TILE_W))
     first = math.min(first, n)
@@ -1615,25 +1703,28 @@ do
       f.name:ClearAllPoints(); f.name:SetPoint("TOPLEFT", 42, -5); f.name:SetPoint("RIGHT", f.state, "LEFT", -6, 0)
       f.home:ClearAllPoints(); f.home:SetPoint("BOTTOMLEFT", 42, 5); f.home:SetPoint("RIGHT", f.state, "LEFT", -6, 0)
       slotIn(f, HS.rec, 30, 4, 4, cw, BAR_H)
-      HS.main, x = f, cw + TILE_W - BAR_H
+      HS.main, x = f, cw + 4
     end
     local rows = (stone or first > 0) and 1 or 0
+    -- the first row is only as high as what's in it
+    local row1 = rows == 0 and 0 or (first > 0 and tall or BAR_H) + 4
+    local bottom = row1
     for i, t in ipairs(HS.items) do
       local tx, ty
       if i <= first then tx, ty = x + (i - 1) * TILE_W, 0
       else
         local k = i - first - 1
-        tx, ty = (k % perRow) * TILE_W, math.floor(k / perRow) + ((stone or first > 0) and 1 or 0)
-        rows = math.max(rows, ty + 1)
+        tx, ty = (k % perRow) * TILE_W, row1 + math.floor(k / perRow) * (tall + 4)
+        bottom = math.max(bottom, ty + tall + 4)
       end
       local f = tile(i)
       t.f, f.t = f, t
-      f:SetSize(BAR_H, BAR_H); f:SetPoint("TOPLEFT", win, "TOPLEFT", pad + tx, -(y0 + ty * TILE_W))
+      f:SetSize(tw, tall); f:SetPoint("TOPLEFT", win, "TOPLEFT", pad + tx, -(y0 + ty))
       t.worn = t.total == 0 and worn(t.id)
       f.slotBtn = nil
       if t.r then
         t.r.tile = t
-        f.slotBtn = slotIn(f, t.r, 34, 2, 2, BAR_H, BAR_H)
+        f.slotBtn = slotIn(f, t.r, BAR_H - 4, 2, 2, tw, tall)
       elseif t.worn then want[#want + 1] = { card = f, rec = { id = t.id, tile = t } } end
       f.icon:SetShown(not f.slotBtn)
       if not f.slotBtn then
@@ -1641,7 +1732,7 @@ do
         f.icon:SetTexture(ok and icon or QMARK); f.icon:SetDesaturated(not t.worn); f.icon:SetAlpha(t.worn and 1 or 0.55)
       end
     end
-    HS.height = rows * TILE_W - (TILE_W - BAR_H)
+    HS.height = bottom - 4
     -- the little gear at the end: set the bar up
     if not HS.gear then
       local g = CreateFrame("Button", nil, win); HS.gear = g
@@ -2578,6 +2669,13 @@ function S:ShowBiBOptions(tab)
   }, S.BiBHearth.mode(), function(v) cfg().hearth = v; re() end)
   hearthDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
   ctl[#ctl + 1] = function() hearthDrop:SetValue(S.BiBHearth.mode()) end
+  label(p, "Active bar timers")
+  local timeDrop = UI:Dropdown(p, 270, {
+    { value = "strip", text = "Buff time under the icon" }, { value = "one", text = "One number at a time" },
+    { value = "wide", text = "Wide - both times beside the icon" },
+  }, S.BiBHearth.timers(), function(v) cfg().barTimers = v; re() end)
+  timeDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
+  ctl[#ctl + 1] = function() timeDrop:SetValue(S.BiBHearth.timers()) end
   local barBtn = UI:Button(p, "Set up the active bar...", 170, 22, function() S.BiBHearth.setup() end,
     "Choose what's on the bar at the top of your bags: potions, flasks, food, trinkets... with how many you have, their cooldown and their buff.")
   barBtn:SetPoint("TOPLEFT", 136, y); y = y - 28
