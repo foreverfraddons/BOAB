@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 31) end
+if S.ModuleRev then S:ModuleRev("BiB", 32) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -45,6 +45,7 @@ local DEF = {
   bankMemory = true,                 -- remember the bank so it can be seen from anywhere
   bankWindow = true,                 -- at the banker: BiB's bank window instead of the game's
   ellesmere = true,                  -- with EllesmereUI running: its look (rev 29)
+  hearth = "bar",                    -- the hearthstone's own button: bar / title / foot / tile / off (rev 32)
 }
 own.BiBDEF = DEF                       -- for Host.lua's merge (rev 29): a default doesn't beat a choice
 local function copy(v) if type(v) ~= "table" then return v end local c = {} for k, x in pairs(v) do c[k] = copy(x) end return c end
@@ -1033,11 +1034,13 @@ local function dimAll()
   end
 end
 
+local HS = {}             -- the hearthstone's own button (filled in below, before layout)
 -- quick refresh: same buttons, new contents (in combat, or "keep the order while open").
 -- false when an item landed in a slot that isn't on screen (then it needs a full layout)
 local function repaint()
   local c = cfg()
   local list, total, free = scan()
+  if not HS.still(list) then return false end
   for _, r in ipairs(list) do
     local b = btns[r.bag .. ":" .. r.slot]
     if not r.empty and not (b and b:IsShown()) and (onlyBag == nil or onlyBag == r.bag) then return false end
@@ -1050,6 +1053,7 @@ local function repaint()
     end
   end
   win.freeText:SetText(c.free and (free .. " / " .. total .. " free") or "")
+  HS.text()
   dimAll()
   return true
 end
@@ -1073,12 +1077,277 @@ end
 
 local refreshBagBar
 
+---------------------------------------------------------------------------
+-- The hearthstone's own button (rev 32, user 2026-12-23: "Make hearthstone its own unique button",
+-- then "Add all as options in settings but make c default"). cfg().hearth:
+--   "bar"   travel bar under the search box: hearthstone (home, ready / time left) + other travel items
+--   "title" small button in the title bar     "foot" home button on a row above the bottom line
+--   "tile"  big tile at the top of the items   "off"  a normal slot
+-- The icon is the item's REAL slot button (right-click uses it like anywhere in the bags, its click
+-- area covers the whole card). Left-click needs a secure button on top: those are never on the
+-- window in combat - PLAYER_REGEN_DISABLED (still before the lockdown) takes them off, or the game
+-- would refuse to open / close / move the bags in a fight. A hearthstone can't be used then anyway.
+---------------------------------------------------------------------------
+do
+  local HEARTH = 6948
+  -- other items that take you somewhere (ids + spells checked against ForeverDB 2026-12-23)
+  local TRAVEL = {}
+  for _, id in ipairs({ 18984, 18986, 260819, 18149, 18150, 21711, 22589, 22630, 22631, 22632 }) do TRAVEL[id] = true end
+  local BAR_H, TILE_W = 38, 42
+  local cards, used, want, overs = {}, {}, {}, {}
+  local READY, WAIT = { 0.5, 0.86, 0.35 }, { 1, 0.82, 0 }
+
+  function HS.mode()
+    local m = cfg().hearth
+    return (m == "title" or m == "foot" or m == "tile" or m == "off") and m or "bar"
+  end
+  -- the secure left-click buttons come off the window
+  function HS.release()
+    if combat() then return end
+    for _, o in ipairs(overs) do o:Hide(); o:SetParent(UIParent); o:ClearAllPoints(); o.rec = nil end
+  end
+  local function makeOver()
+    local o = CreateFrame("Button", "CCBOAB_Hearth" .. (#overs + 1), UIParent, "SecureActionButtonTemplate")
+    o:RegisterForDrag("LeftButton")
+    o:SetAttribute("useOnKeyDown", false)
+    o:SetAttribute("type1", "item")                                       -- plain clicks only
+    -- right-clicks go through to the real slot button (bank, trade, item menu... as always)
+    if o.SetPassThroughButtons and pcall(o.SetPassThroughButtons, o, "RightButton") then
+      o:RegisterForClicks("LeftButtonUp")
+    else
+      o:RegisterForClicks("LeftButtonUp", "RightButtonUp"); o:SetAttribute("type2", "item")
+    end
+    -- holding an item: put it down there, don't use the hearthstone
+    o:SetScript("OnReceiveDrag", function(self) if self.rec and not combat() then pickup(self.rec.bag, self.rec.slot) end end)
+    o:SetScript("PreClick", function(self, btn)
+      if btn == "LeftButton" and self.rec and not combat() and CursorHasItem and CursorHasItem() then
+        self:SetAttribute("type1", nil); self.held = true
+        pickup(self.rec.bag, self.rec.slot)
+      end
+    end)
+    -- no new layout between press and release: it would swallow the click (HS.busy)
+    o:SetScript("OnMouseDown", function() HS.pressed = GetTime() end)
+    o:SetScript("OnMouseUp", function() HS.pressed = nil end)
+    o.hl = o:CreateTexture(nil, "HIGHLIGHT"); o.hl:SetAllPoints(); o.hl:SetColorTexture(1, 1, 1, 0.08)
+    o:SetScript("OnEnter", function(self)
+      local rec = self.rec
+      if not rec then return end
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      if GameTooltip.SetBagItem then GameTooltip:SetBagItem(rec.bag, rec.slot) end
+      GameTooltip:AddLine("|cff888888Click to use. Drag it to an action bar.|r")
+      GameTooltip:Show()
+    end)
+    o:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    o:SetScript("OnDragStart", function(self) if self.rec and not combat() then pickup(self.rec.bag, self.rec.slot) end end)
+    -- Shift-click (link), and the item menu's key: the same as on any slot
+    o:SetScript("PostClick", function(self)
+      HS.pressed = nil
+      if self.held then
+        self.held = nil
+        if not combat() then self:SetAttribute("type1", "item") end
+        return
+      end
+      local rec = self.rec
+      if not rec or not (IsModifiedClick and IsModifiedClick()) or not HandleModifiedItemClick then return end
+      local link = CC and CC.GetContainerItemLink and CC.GetContainerItemLink(rec.bag, rec.slot)
+      local loc = ItemLocation and ItemLocation.CreateFromBagAndSlot and ItemLocation:CreateFromBagAndSlot(rec.bag, rec.slot)
+      if link then pcall(HandleModifiedItemClick, link, loc) end
+    end)
+    overs[#overs + 1] = o
+    return o
+  end
+  function HS.busy() return HS.pressed ~= nil and GetTime() - HS.pressed < 1 end
+  function HS.attach()
+    if combat() or HS.fighting then return end
+    HS.release()
+    for i, w in ipairs(want) do
+      local o = overs[i] or makeOver()
+      o:SetParent(w.card); o:ClearAllPoints(); o:SetAllPoints(w.card)
+      o:SetFrameLevel(w.card:GetFrameLevel() + 8)
+      o:SetAttribute("item", "item:" .. tonumber(w.rec.id))
+      o.rec = w.rec
+      o:Show()
+    end
+  end
+
+  -- everything back to normal slots; every layout starts with this
+  local function reset()
+    HS.release()
+    for _, b in ipairs(used) do b:SetHitRectInsets(0, 0, 0, 0); b:SetParent(holder(b.bag)) end
+    wipe(used); wipe(want)
+    for _, f in pairs(cards) do f:Hide() end
+    HS.rec, HS.travel, HS.main = nil, {}, nil
+  end
+  -- take the hearthstone (and, for the bar, the travel items that fit) out of the list
+  function HS.pull(list, w)
+    reset()
+    local m = HS.mode()
+    if m == "off" then return list end
+    HS.room = m == "bar" and math.max(0, math.min(6, math.floor((w - 130) / TILE_W))) or 0
+    local out = {}
+    for _, r in ipairs(list) do
+      local id = not r.empty and tonumber(r.id) or nil
+      if id == HEARTH and not HS.rec then HS.rec = r
+      elseif id and TRAVEL[id] and #HS.travel < HS.room then HS.travel[#HS.travel + 1] = r
+      else out[#out + 1] = r end
+    end
+    return out
+  end
+  -- are they still in the same slots? (a quick repaint would draw another item in the card)
+  function HS.still(list)
+    if HS.mode() == "off" then return true end
+    local at, stone, trips = {}, false, 0
+    for _, r in ipairs(list) do
+      local id = not r.empty and tonumber(r.id) or nil
+      at[r.bag .. ":" .. r.slot] = id
+      if id == HEARTH then stone = true elseif id and TRAVEL[id] then trips = trips + 1 end
+    end
+    if stone ~= (HS.rec ~= nil) or math.min(trips, HS.room or 0) ~= #(HS.travel or {}) then return false end
+    if HS.rec and at[HS.rec.bag .. ":" .. HS.rec.slot] ~= HEARTH then return false end
+    for _, r in ipairs(HS.travel or {}) do if at[r.bag .. ":" .. r.slot] ~= tonumber(r.id) then return false end end
+    return true
+  end
+
+  local function card(key, parent)
+    local f = cards[key]
+    if not f then
+      f = CreateFrame("Frame", nil, parent)
+      f.holders = {}
+      f.name = UI:Text(f, "", "normal"); f.home = UI:Text(f, "", "small"); f.state = UI:Text(f, "", "small", "RIGHT")
+      for _, t in ipairs({ f.name, f.home, f.state }) do t:SetWordWrap(false) end
+      UI:Skin(f, function(self, th) UI.Flat(self, th.panel2, 1, th.edge, 1) end)
+      cards[key] = f
+    end
+    f:SetFrameLevel(parent:GetFrameLevel() + 4)
+    f:ClearAllPoints(); f:Show()
+    return f
+  end
+  -- the item's real slot button inside a card; its click area covers the card
+  local function slotIn(f, r, size, x, y, w, h)
+    want[#want + 1] = { card = f, rec = r }
+    local b = getButton(r.bag, r.slot)
+    if not b then return end
+    local hold = f.holders[r.bag]
+    if not hold then
+      hold = CreateFrame("Frame", nil, f); hold:SetID(r.bag); hold:SetAllPoints()
+      f.holders[r.bag] = hold
+    end
+    b:SetParent(hold); b:SetSize(size, size); b:ClearAllPoints()
+    b:SetPoint("TOPLEFT", f, "TOPLEFT", x, -y)
+    b:SetFrameLevel(f:GetFrameLevel() + 3)
+    b:SetHitRectInsets(-x, -math.max(0, w - x - size), -y, -math.max(0, h - y - size))
+    b:Show()
+    paint(b, r, cfg())
+    placed[r.bag .. ":" .. r.slot] = true
+    used[#used + 1] = b
+    return b
+  end
+
+  -- time left: nil = ready, false = the game doesn't say
+  local function left(r)
+    local ok, st, du = pcall(function()
+      if CC and CC.GetContainerItemCooldown then return CC.GetContainerItemCooldown(r.bag, r.slot) end
+      return GetContainerItemCooldown(r.bag, r.slot)
+    end)
+    st, du = ok and clean(st) or nil, ok and clean(du) or nil
+    if type(st) ~= "number" or type(du) ~= "number" then return false end
+    if st <= 0 or du <= 2 then return nil end                 -- (2: the global cooldown)
+    local t = st + du - GetTime()
+    return t > 0 and t or nil
+  end
+  function HS.text()
+    local f, r = HS.main, HS.rec
+    if not f or not r then return end
+    local ok, home = pcall(function() return GetBindLocation and GetBindLocation() end)
+    home = ok and clean(home) or nil
+    if type(home) ~= "string" or home == "" then home = "Home" end
+    local t = left(r)
+    local short = t and (t >= 60 and (math.ceil(t / 60) .. " min") or (math.ceil(t) .. " sec"))
+    local col = t and WAIT or READY
+    f.state:SetText(t == false and "" or t and (f.kind == "bar" and ("Ready in " .. short) or short) or "Ready")
+    f.state:SetTextColor(col[1], col[2], col[3])
+    f.home:SetText(home)
+    if f.kind == "bar" then f.name:SetText(r.name or "Hearthstone") end
+    if f.kind == "foot" then
+      local w = math.min(math.max(80, (win:GetWidth() or 300) - 20), 27 + (f.home:GetStringWidth() or 40) + 10 + (f.state:GetStringWidth() or 30) + 10)
+      f:SetWidth(w)
+      if f.slotBtn then f.slotBtn:SetHitRectInsets(-3, -math.max(0, w - 21), -3, -3) end
+    end
+  end
+
+  -- "bar": y0 = from the top of the window; returns the height it takes
+  function HS.bar(y0, w)
+    if HS.mode() ~= "bar" or not (HS.rec or #HS.travel > 0) then return 0 end
+    local pad, x = cfg().pad, 0
+    if HS.rec then
+      local f = card("bar", win); f.kind = "bar"
+      local cw = w - #HS.travel * TILE_W
+      f:SetSize(cw, BAR_H); f:SetPoint("TOPLEFT", win, "TOPLEFT", pad, -y0)
+      f.state:ClearAllPoints(); f.state:SetPoint("RIGHT", -10, 0)
+      f.name:ClearAllPoints(); f.name:SetPoint("TOPLEFT", 42, -5); f.name:SetPoint("RIGHT", f.state, "LEFT", -6, 0)
+      f.home:ClearAllPoints(); f.home:SetPoint("BOTTOMLEFT", 42, 5); f.home:SetPoint("RIGHT", f.state, "LEFT", -6, 0)
+      slotIn(f, HS.rec, 30, 4, 4, cw, BAR_H)
+      HS.main, x = f, cw + TILE_W - BAR_H
+    end
+    for i, r in ipairs(HS.travel) do
+      local f = card("travel" .. i, win); f.kind = "travel"
+      f:SetSize(BAR_H, BAR_H); f:SetPoint("TOPLEFT", win, "TOPLEFT", pad + x + (i - 1) * TILE_W, -y0)
+      slotIn(f, r, 30, 4, 4, BAR_H, BAR_H)
+    end
+    return BAR_H + 8
+  end
+  function HS.title()
+    if HS.mode() ~= "title" or not HS.rec then return end
+    local f = card("title", win); f.kind = "title"
+    f.name:Hide(); f.home:Hide(); f.state:Hide()
+    f:SetSize(22, 22)
+    f:SetPoint("RIGHT", win.headBtns[#win.headBtns], "LEFT", -4, 0)
+    slotIn(f, HS.rec, 18, 2, 2, 22, 22)
+    HS.main = f
+  end
+  -- "foot": a row of its own above the bottom line; returns its height
+  function HS.foot()
+    if HS.mode() ~= "foot" or not HS.rec then return 0 end
+    local f = card("foot", win); f.kind = "foot"
+    f.name:Hide()
+    f:SetHeight(24); f:SetPoint("BOTTOM", win, "BOTTOM", 0, FOOT + 4)
+    f.home:ClearAllPoints(); f.home:SetPoint("LEFT", 27, 0); f.home:SetPoint("RIGHT", f.state, "LEFT", -8, 0)
+    f.state:ClearAllPoints(); f.state:SetPoint("RIGHT", -10, 0)
+    f.slotBtn = slotIn(f, HS.rec, 18, 3, 3, 24, 24)
+    HS.main = f
+    return 30
+  end
+  -- "tile": in the items area, top left; returns width, height
+  function HS.tile(size, cell, sp)
+    if HS.mode() ~= "tile" or not HS.rec then return 0, 0 end
+    local w, h = math.max(2 * cell - sp, 76), size + 38
+    local f = card("tile", win.content); f.kind = "tile"
+    f.name:Hide()
+    f:SetSize(w, h); f:SetPoint("TOPLEFT", win.content, "TOPLEFT", 0, 0)
+    f.home:ClearAllPoints(); f.home:SetPoint("BOTTOMLEFT", 3, 16); f.home:SetPoint("BOTTOMRIGHT", -3, 16); f.home:SetJustifyH("CENTER")
+    f.state:ClearAllPoints(); f.state:SetPoint("BOTTOMLEFT", 3, 4); f.state:SetPoint("BOTTOMRIGHT", -3, 4); f.state:SetJustifyH("CENTER")
+    slotIn(f, HS.rec, size, math.floor((w - size) / 2), 5, w, h)
+    HS.main = f
+    return w, h
+  end
+  -- the time left counts down while the window is open
+  local acc = 0
+  function HS.tick(el)
+    acc = acc + el
+    if acc >= 1 then acc = 0; HS.text() end
+  end
+  -- (fighting: nothing may put them back between this event and the lockdown itself)
+  S:On("PLAYER_REGEN_DISABLED", function() HS.fighting = true; HS.pressed = nil; HS.release() end)
+  S:On("PLAYER_REGEN_ENABLED", function() HS.fighting = false; HS.attach() end)
+  S:On("HEARTHSTONE_BOUND", function() HS.text() end)
+  S.BiBHearth = HS
+end
+
 local function layout()
   if not win then return end
   local c = cfg()
   missing = false
   local list, total, free = scan()
-  local secs = sections(list, c, onlyBag)
   local size, sp = c.size, c.spacing
   local cell = size + sp
   -- a window you sized yourself (corner grip) keeps its size: the columns follow its width
@@ -1093,6 +1362,7 @@ local function layout()
   for _, b in pairs(btns) do b:Hide() end
   for _, h in ipairs(headers) do h:Hide() end
   wipe(placed)
+  local secs = sections(HS.pull(list, fullW), c, onlyBag)      -- the hearthstone has its own button (rev 32)
   local nh = 0
   local function place(s, x0, y0, bw)
     if hdrH > 0 and s.name ~= "" then
@@ -1141,16 +1411,24 @@ local function layout()
     box:Show()
     return h + inset * 2
   end
+  -- the big home tile (rev 32): the first section goes beside it when at least 3 slots fit there
+  local tileW, tileH = HS.tile(size, cell, sp)
+  local besideX = tileW > 0 and tileW + math.max(c.gap, sp + 4) or 0
+  local beside = tileW > 0 and math.floor((fullW - besideX + sp) / cell) or 0
+  if tileW > 0 and (beside < 3 or not secs[1] or secs[1].id == "class") then
+    y = tileH + (secs[1] and c.gap or 0); beside = 0
+  end
   if c.flow and (c.group or c.split) then
     -- small sections sit side by side
     local x, shelfH = 0, 0
-    for _, s in ipairs(secs) do
+    if beside > 0 then x, shelfH = besideX, tileH end
+    for si, s in ipairs(secs) do
      if s.id == "class" then
       if x > 0 then y = y + shelfH + c.gap; x = 0; shelfH = 0 end
       y = y + boxed(s, y) + c.gap
       shelfH = 0; x = 0
      else
-      local bw = math.min(cols, math.max(#s.items, hdrH > 0 and 2 or 1))
+      local bw = math.min(si == 1 and beside > 0 and beside or cols, math.max(#s.items, hdrH > 0 and 2 or 1))
       local wpx = bw * cell - sp
       if x > 0 and x + wpx > fullW + 0.5 then y = y + shelfH + c.gap; x = 0; shelfH = 0 end
       local h = place(s, x, y, bw)
@@ -1162,12 +1440,14 @@ local function layout()
     y = y + shelfH
   else
     for i, s in ipairs(secs) do
-      if s.id == "class" then y = y + boxed(s, y) else y = y + place(s, 0, y, cols) end
+      if s.id == "class" then y = y + boxed(s, y)
+      elseif i == 1 and beside > 0 then y = y + math.max(tileH, place(s, besideX, y, beside))
+      else y = y + place(s, 0, y, cols) end
       if i < #secs then y = y + c.gap end
     end
   end
-  if #secs == 0 and not reagent then y = 20 end
-  win.emptyText:SetShown(#secs == 0 and not reagent)
+  if #secs == 0 and not reagent then y = math.max(20, tileH) end
+  win.emptyText:SetShown(#secs == 0 and not reagent and tileW == 0)
   if not win.reagentBox then
     win.reagentBox = CreateFrame("Frame", nil, win.content)
     edgeLines(win.reagentBox)
@@ -1176,7 +1456,7 @@ local function layout()
   win.reagentBox:Hide()
   if reagent then
     local inset = 5
-    if #secs > 0 then y = y + c.gap end
+    if y > 0 then y = y + c.gap end
     y = y + inset
     local h = place(reagent, 0, y, cols)
     local box = win.reagentBox
@@ -1191,16 +1471,23 @@ local function layout()
   end
   -- frame around it
   local top = HEAD + 6 + (c.search and SEARCH_H or 0) + (c.bagBar and BAGBAR_H or 0)
+  top = top + HS.bar(top, fullW)
+  HS.title()
+  local foot = FOOT + HS.foot()
+  -- a window you made very short still shows one row of items
+  local minH = top + c.pad + foot + hdrH + size
+  if W then H = math.max(H or 0, minH) end
+  if win.SetResizeBounds and win.grip then win:SetResizeBounds(200, math.min(1300, math.max(150, minH)), 1800, 1300) end
   win.content:SetSize(fullW, math.max(1, y))
   win.inner:SetSize(fullW + 12, math.max(1, y) + 12)
   win.scroll:ClearAllPoints()
-  win.scroll:SetPoint("TOPLEFT", c.pad - 6, -(top - 6)); win.scroll:SetPoint("BOTTOMRIGHT", -(c.pad - 6), c.pad + FOOT - 6)
+  win.scroll:SetPoint("TOPLEFT", c.pad - 6, -(top - 6)); win.scroll:SetPoint("BOTTOMRIGHT", -(c.pad - 6), c.pad + foot - 6)
   local bodyH = y
   if W then
     if not sizing then win:SetSize(W, H) end
-    bodyH = math.max(20, H - (top + c.pad + FOOT))
+    bodyH = math.max(20, H - (top + c.pad + foot))
   else
-    win:SetSize(fullW + c.pad * 2, top + y + c.pad + FOOT)
+    win:SetSize(fullW + c.pad * 2, top + y + c.pad + foot)
   end
   win.scrollMax = math.max(0, y - bodyH)
   win.scroll:SetVerticalScroll(math.min(win.scroll:GetVerticalScroll() or 0, win.scrollMax))
@@ -1210,6 +1497,7 @@ local function layout()
   win:SetScale(c.scale)
   applyBackground(c)
   if refreshBagBar then refreshBagBar() end
+  HS.text(); HS.attach()
   dimAll()
   win.slotSig = slotSig()
   win.laidOut = true
@@ -1222,6 +1510,7 @@ end
 
 function S:RefreshBiB(full)
   if not win or not win:IsShown() then layoutDirty = true return end
+  if HS.busy() then layoutDirty = true return end          -- a click on the hearthstone is under way
   local c = cfg()
   if not full and (combat() or c.hold) and win.slotSig == slotSig() and repaint() then return end
   layout()
@@ -1449,6 +1738,7 @@ local function build(hidden)
   local acc, t = 0, 0
   win:HookScript("OnUpdate", function(_, el)
     t = t + el
+    HS.tick(el)
     if win.anyNew then
       local a = 0.35 + 0.3 * math.sin(t * 4)
       for _, b in pairs(btns) do if b.bibGlow:IsShown() then b.bibGlow:SetAlpha(a) end end
@@ -1456,7 +1746,7 @@ local function build(hidden)
     acc = acc + el
     if acc > 0.1 then
       acc = 0
-      if layoutDirty then S:RefreshBiB(false) elseif paintDirty then paintDirty = false; if not repaint() then layout() end end
+      if layoutDirty then S:RefreshBiB(false) elseif paintDirty then paintDirty = false; if not repaint() then S:RefreshBiB(true) end end
     end
   end)
 end
@@ -1801,6 +2091,15 @@ function S:ShowBiBOptions(tab)
   check(p, "cool", "Cooldowns on items")
   check(p, "free", "Free slots count")
   check(p, "gold", "Your gold")
+  y = y - 6
+  label(p, "Hearthstone button")
+  local hearthDrop = UI:Dropdown(p, 270, {
+    { value = "bar", text = "Travel bar under the search box" }, { value = "title", text = "Small button in the title bar" },
+    { value = "foot", text = "Home button at the bottom" }, { value = "tile", text = "Big tile above your items" },
+    { value = "off", text = "None - a normal slot" },
+  }, S.BiBHearth.mode(), function(v) cfg().hearth = v; re() end)
+  hearthDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
+  ctl[#ctl + 1] = function() hearthDrop:SetValue(S.BiBHearth.mode()) end
 
   -- Behaviour ---------------------------------------------------------
   p, y = page(5), 0
