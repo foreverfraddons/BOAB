@@ -8,10 +8,15 @@
 -- the same replacements instead of editing by hand: first lines, MEDIA, "CC_Font" -> "CCBOAB_Font",
 -- "CC_Scroll" / "CC_CopyScroll" -> "CCBOAB_...", "CC_Confirm" / "CC_Prompt" / "CC_Copy" -> "CCBOAB_..." + titles.)
 local _, own = ...
-if own.withCC or not own.S then return end      -- inside Command Center its own UI is used
+if not own.S then return end
 local S = own.S
+-- (rev 31) B.O.A.B. draws with this kit inside Command Center too (own.UI), so every button, tick
+-- box, search box, menu and pop-up of its windows wears B.O.A.B.'s theme - EllesmereUI's look
+-- included - and Command Center's own windows keep theirs. More changes to the copied file, all
+-- marked "rev 31": BaseTheme / Theme, SetFont, ApplyTheme, Window.
 local UI = {}
-S.UI = UI
+own.UI = UI
+if not own.withCC then S.UI = UI end
 
 local BACKDROP_T = BackdropTemplateMixin and "BackdropTemplate" or nil
 local WHITE = "Interface\\Buttons\\WHITE8x8"
@@ -119,7 +124,12 @@ function UI:BuildCustomTheme()
   return out
 end
 UI.THEMES.custom = setmetatable({ key = "custom", name = "Custom colours" }, { __index = function(_, k) return UI:BuildCustomTheme()[k] end })
-function UI:Theme()
+function UI:Theme()                      -- rev 31: own.Theme (BOAB.lua) puts EllesmereUI's look on top
+  if own.Theme then return own.Theme() end
+  return UI:BaseTheme()
+end
+function UI:BaseTheme()
+  if own.withCC and S.UI and S.UI.Theme then return S.UI:Theme() end     -- Command Center's theme
   local k = S.db and S.db.global.theme or "horde"
   if k == "custom" then return UI:BuildCustomTheme() end
   return UI.THEMES[k] or UI.THEMES.horde
@@ -183,14 +193,17 @@ end
 function UI:SetFont(obj, kind, size, flags)
   flags = flags or ""
   local g = S.db and S.db.global or {}
-  local body = UI.fonts[g.font or "Friz Quadrata"] or FRIZ
+  local kit = own.withCC and S.UI or UI                -- rev 31: Command Center's font list inside it
+  local body = (kit.fonts or UI.fonts)[g.font or "Friz Quadrata"] or FRIZ
   local wants
-  if kind == "head" then wants = { UI.HEAD, UI.BOLD, body }
+  local ef = own.Font and own.Font()                   -- rev 31: EllesmereUI's font with its look
+  if ef then wants = { ef, body }
+  elseif kind == "head" then wants = { kit.HEAD or UI.HEAD, kit.BOLD or UI.BOLD, body }
   elseif kind == "bold" then wants = { body }
   else wants = { body } end
   for _, path in ipairs(wants) do
     if obj.__sf == path .. size .. flags then return path end
-    if UI:FontWorks(path) then
+    if path == ef or UI:FontWorks(path) then          -- (EllesmereUI draws with its font itself: no probe)
       local ok, r = pcall(obj.SetFont, obj, path, size, flags)
       if ok and r ~= false then
         obj.__sf = path .. size .. flags
@@ -257,7 +270,7 @@ function UI:ApplyTheme()
     local c = th[f.color] or th.text
     f.obj:SetTextColor(C(c))
   end
-  S.ACCENT_HEX = UI:AccentHex()
+  if not own.withCC then S.ACCENT_HEX = UI:AccentHex() end          -- rev 31: Command Center's stays its own
   local r, gg, b = UI:Accent()
   for _, reg in ipairs(accentRegs) do
     local kind, obj, a = reg[1], reg[2], reg[3]
@@ -268,7 +281,7 @@ function UI:ApplyTheme()
     elseif kind == "fn" then obj(r, gg, b) end
   end
   for obj, fn in pairs(skins) do pcall(fn, obj, th) end
-  if S.ApplyMainTheme then S:ApplyMainTheme() end
+  if not own.withCC and S.ApplyMainTheme then S:ApplyMainTheme() end
 end
 function UI:RethemeDialogs() end   -- kept for older callers
 
@@ -1199,6 +1212,7 @@ end
 -- opts: { header = band height (default 34) }
 ---------------------------------------------------------------------------
 function UI:Window(name, title, w, h, opts)
+  if own.SyncTheme then own.SyncTheme() end            -- rev 31: a new window is already shown, so its OnShow doesn't run
   opts = opts or {}
   local band = opts.header or 28
   local f = CreateFrame("Frame", name, UIParent, BACKDROP_T)
@@ -1269,7 +1283,9 @@ function UI:Window(name, title, w, h, opts)
   f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", f.StartMoving)
   f:SetScript("OnDragStop", f.StopMovingOrSizing)
+  if own.StyleWindow then own.StyleWindow(f) end       -- rev 31: accent line + title colour
   f:SetScript("OnShow", function(self)
+    if own.SyncTheme then own.SyncTheme() end          -- rev 31: theme / accent changed since last time?
     if PlaySound and SOUNDKIT and SOUNDKIT.IG_CHARACTER_INFO_OPEN then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_OPEN) end
     UI:Animate(self, "window")
   end)

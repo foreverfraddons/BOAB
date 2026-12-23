@@ -219,6 +219,7 @@ if type(CC) == "table" and CC.RegisterTool and CC.On and CC.Listen then
       if ok then g.ccMerged = (time and time()) or true elseif geterrorhandler then geterrorhandler()(err) end
     end
     store = g
+    if own.SyncTheme then pcall(own.SyncTheme, true) end      -- fonts + colours of B.O.A.B.'s own UI kit
   end)
   return
 end
@@ -323,7 +324,7 @@ SlashCmdList.CCBOAB = function(input)
     local t = rest:lower()
     if S.UI and type(S.UI.THEMES) == "table" and rawget(S.UI.THEMES, t) and t ~= "custom" then
       S.db.global.theme = t
-      if S.UI.ApplyTheme then pcall(S.UI.ApplyTheme, S.UI) end
+      if own.SyncTheme then pcall(own.SyncTheme) end
       S:Print("Theme: " .. S.UI.THEMES[t].name .. ".")
     else
       S:Print("Themes: horde, classic, fel.")

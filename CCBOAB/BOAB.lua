@@ -11,8 +11,8 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 30) end
-local UI = S.UI
+if S.ModuleRev then S:ModuleRev("BiB", 31) end
+local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
 local HEAD, SEARCH_H, FOOT, BAGBAR_H, HDR_H = 26, 26, 24, 28, 15
@@ -64,8 +64,9 @@ function S:BiBIsOn() return S.db ~= nil and cfg().on == true end
 -- ellesmere is enabled"). With EllesmereUI loaded and Look > "Match EllesmereUI's look" on, the
 -- bags and bank windows use its dark panel (EllesmereUI.DARK_BG), its accent colour
 -- (EllesmereUI.ELLESMERE_GREEN - it follows EllesmereUI's theme), its font (EllesmereUI.EXPRESSWAY),
--- flat dark slots with zoomed icons. Only these windows change - Command Center's theme doesn't.
--- TH() is what B.O.A.B. draws with everywhere (TH() otherwise).
+-- flat dark slots with zoomed icons. Since rev 31 that is every B.O.A.B. window and everything in
+-- them (options, type order, bank, guild log, keys, menus, pop-ups): TH() is also what B.O.A.B.'s
+-- own UI kit draws with (own.Theme, UI.lua). Command Center's theme doesn't change.
 ---------------------------------------------------------------------------
 local function eui()
   if rawget(_G, "EUI_CLIENT_BLOCKED") then return nil end
@@ -75,7 +76,7 @@ local function eui()
 end
 local euiTheme, euiKey
 local function TH()
-  local base = UI:Theme()
+  local base = own.UI and UI:BaseTheme() or UI:Theme()
   local e = eui()
   if not e then return base end
   local a = type(e.ELLESMERE_GREEN) == "table" and e.ELLESMERE_GREEN or {}
@@ -102,57 +103,71 @@ local function euiFont()
   return e and type(e.EXPRESSWAY) == "string" and e.EXPRESSWAY ~= "" and e.EXPRESSWAY or nil
 end
 S.BiBTheme, S.BiBEllesmere = TH, function() return eui() ~= nil end
--- a B.O.A.B. window's header band, header buttons and title (UI.lua skins those with the theme)
-local styled = {}
-local function styleWindow(w, ownBody)
+own.Theme, own.Font = TH, euiFont
+-- every B.O.A.B. window (UI:Window calls this): the header band, the accent line under it with
+-- EllesmereUI's look, and the title - white with that look, the theme's gold without
+function own.StyleWindow(w)
   if not w or w.bibStyled then return end
   w.bibStyled = true
-  -- the body (the bags window paints its own: applyBackground)
-  if not ownBody then
-    local function body(self) local th = TH(); UI.Flat(self, th.bg, 0.97, th.edge, 1, 2) end
-    styled[#styled + 1] = function() body(w) end
-    UI:Skin(w, body)
-  end
-  local function skinHead(self)
-    local th, on = TH(), eui() ~= nil
-    if w.header and UI.Gradient then UI:Gradient(w.header, "VERTICAL", th.head2[1], th.head2[2], th.head2[3], 1, th.head1[1], th.head1[2], th.head1[3], 1) end
-    if w.headCap then for _, k in ipairs({ "TL", "T", "TR" }) do if w.headCap[k] then w.headCap[k]:SetVertexColor(th.head1[1], th.head1[2], th.head1[3]) end end end
-    if w.headLine then
-      if on then w.headLine:SetColorTexture(th.gold[1], th.gold[2], th.gold[3], 0.8) else w.headLine:SetColorTexture(th.edge[1], th.edge[2], th.edge[3], 1) end
-    end
-    for _, hb in ipairs(w.headBtns or {}) do
-      if hb.icon then local col = hb.__hot and th.gold or th.muted; hb.icon:SetVertexColor(col[1], col[2], col[3]) end
-    end
-    local f = euiFont()
-    if w.title then
-      if f then
-        if not w.bibTitleFont then w.bibTitleFont = { w.title:GetFont() } end
-        pcall(w.title.SetFont, w.title, f, 14, "")
-        w.title:SetTextColor(th.text[1], th.text[2], th.text[3])
-      elseif w.bibTitleFont then
-        -- back on the window's own font object (its size / colour follow Command Center again)
-        w.bibTitleFont = nil
-        if UI.fLarge and w.title.SetFontObject then
-          w.title:SetFontObject(UI.fLarge)
-          if UI.fLarge.GetTextColor then local r, g, bb = UI.fLarge:GetTextColor(); if r then w.title:SetTextColor(r, g, bb) end end
-        end
+  -- set on the header, so it replaces the kit's own header skin (which paints the line in the edge colour)
+  if w.header then
+    UI:Skin(w.header, function(self, th)
+      UI:Gradient(self, "VERTICAL", th.head2[1], th.head2[2], th.head2[3], 1, th.head1[1], th.head1[2], th.head1[3], 1)
+      if w.headCap then for _, k in ipairs({ "TL", "T", "TR" }) do if w.headCap[k] then w.headCap[k]:SetVertexColor(th.head1[1], th.head1[2], th.head1[3]) end end end
+      if w.headLine then
+        if eui() then w.headLine:SetColorTexture(th.gold[1], th.gold[2], th.gold[3], 0.8) else w.headLine:SetColorTexture(th.edge[1], th.edge[2], th.edge[3], 1) end
       end
-    end
-  end
-  styled[#styled + 1] = skinHead
-  -- registered last on the header, so this one is what runs when the theme changes
-  if w.header then UI:Skin(w.header, skinHead) else pcall(skinHead) end
-  for _, hb in ipairs(w.headBtns or {}) do
-    if hb.icon then UI:Skin(hb, function(self) local th = TH(); local col = self.__hot and th.gold or th.muted; self.icon:SetVertexColor(col[1], col[2], col[3]) end) end
-    hb:HookScript("OnEnter", function(self) if eui() and self.icon then local g = TH().gold; self.icon:SetVertexColor(g[1], g[2], g[3]) end end)
-    hb:HookScript("OnLeave", function(self) if eui() and self.icon then local m = TH().muted; self.icon:SetVertexColor(m[1], m[2], m[3]) end end)
+      if w.title then local c = eui() and th.text or th.gold; w.title:SetTextColor(c[1], c[2], c[3]) end
+    end)
   end
 end
-local function restyleAll() for _, fn in ipairs(styled) do pcall(fn) end end
-S.BiBRestyle = function()
-  restyleAll()
+-- put the current look on everything when it changed: Command Center's (or /boab) theme, custom
+-- colours, font or size, EllesmereUI's accent, or the option. Cheap when nothing changed.
+local lastLook, lookQueued
+local function lookKey()
+  local th, t = TH(), {}
+  for _, k in ipairs({ "gold", "bg", "panel", "panel2", "edge", "text", "muted", "field", "head1", "head2", "ribbon", "line" }) do
+    local c = th[k]
+    t[#t + 1] = c and string.format("%.3f,%.3f,%.3f", c[1], c[2], c[3]) or "-"
+  end
+  local g = S.db.global
+  local kit = own.withCC and S.UI or UI                -- the font files too: SharedMedia fonts can arrive late
+  t[#t + 1] = table.concat({ tostring(euiFont()), tostring(g.font), tostring(g.fontSize),
+    tostring(type(kit.fonts) == "table" and kit.fonts[g.font or ""]), tostring(kit.HEAD), tostring(kit.BOLD) }, "|")
+  return table.concat(t, ";")
+end
+function own.SyncTheme(force)
+  if not own.UI or not S.db or (own.store and not own.store()) then return false end
+  local k = lookKey()
+  if k == lastLook and not force then return false end
+  local first = lastLook == nil
+  lastLook = k
+  own.UI:ApplyTheme()
+  -- slots, section names and bank boxes are painted by the layouts: do those again too
+  if not force and not first and not lookQueued then
+    lookQueued = true
+    C_Timer.After(0, own.LookRefresh)
+  end
+  return true
+end
+-- (never in combat: slot buttons can't be laid out then - PLAYER_REGEN_ENABLED does it)
+function own.LookRefresh()
+  if not lookQueued or combat() then return end
+  lookQueued = false
   if S.RefreshBiB then S:RefreshBiB(true) end
   if S.RefreshBiBBank then S:RefreshBiBBank() end
+end
+S:On("PLAYER_REGEN_ENABLED", function() own.LookRefresh() end)
+S.BiBRestyle = function()
+  own.SyncTheme(true)
+  if S.RefreshBiB then S:RefreshBiB(true) end
+  if S.RefreshBiBBank then S:RefreshBiBBank() end
+end
+-- Command Center's theme / font changed while B.O.A.B. is open
+if own.withCC and own.UI and S.UI and S.UI.ApplyTheme and hooksecurefunc then
+  hooksecurefunc(S.UI, "ApplyTheme", function()
+    own.SyncTheme()
+  end)
 end
 
 ---------------------------------------------------------------------------
@@ -279,14 +294,41 @@ function S.BiBOrder()
       table.insert(out, at, cat.id)
     end
   end
-  -- free slots: last unless you moved them - but a saved order from before rev 30 that ends with
-  -- the class section (you sent it to the Bottom) keeps it under the free slots
+  -- no "empty" in it yet (no order of your own, or one saved before rev 30): free slots go last,
+  -- with the sections of types ticked "Bottom" (Type order) under them - and the class section
+  -- under those when your saved order ends with it (you sent it to the Bottom)
   if not seen.empty then
     local saved = type(c.order) == "table" and c.order or nil
-    if saved and saved[#saved] == "class" and out[#out] == "class" then table.insert(out, #out, "empty")
-    else out[#out + 1] = "empty" end
+    local bot, top, low = {}, {}, {}
+    for _, id in ipairs(S.BiBBottomSections()) do bot[id] = true end
+    if saved and saved[#saved] == "class" and out[#out] == "class" then bot.class = true end
+    for _, id in ipairs(out) do local t = bot[id] and low or top; t[#t + 1] = id end
+    top[#top + 1] = "empty"
+    for _, id in ipairs(low) do top[#top + 1] = id end
+    out = top
   end
   return out
+end
+-- sections whose item types are all ticked "Bottom" in the Type order window
+local SEC_TYPES = { equip = { 2, 4 }, cons = { 0 }, quest = { 12 }, trade = { 7, 5 }, recipe = { 9 }, gem = { 3, 8, 16 }, bags = { 1, 11, 6 }, misc = { 15 } }
+function S.BiBBottomSections()
+  local out, bot = {}, cfg().typeBottom
+  if type(bot) ~= "table" then return out end
+  for _, cat in ipairs(CATS) do
+    local ids = SEC_TYPES[cat.id]
+    if ids then
+      local all = true
+      for _, t in ipairs(ids) do if not bot[t] then all = false end end
+      if all then out[#out + 1] = cat.id end
+    end
+  end
+  return out
+end
+-- bags, bank and the open options page all show the new order
+function S.BiBOrderChanged()
+  S:RefreshBiB(true)
+  if S.RefreshBiBBank then S:RefreshBiBBank() end
+  if S.BiBOptionsRefresh then S.BiBOptionsRefresh() end
 end
 function S.BiBMoveSection(id, how)
   local ord = S.BiBOrder()
@@ -296,7 +338,7 @@ function S.BiBMoveSection(id, how)
   local to = (how == "top" and 1) or (how == "bottom" and #ord + 1) or math.max(1, math.min(#ord + 1, at + how))
   table.insert(ord, to, id)
   cfg().order = ord
-  S:RefreshBiB(true)
+  S.BiBOrderChanged()
 end
 S.BiBCategories = CATS
 
@@ -439,11 +481,36 @@ local function atBottom(r)
   if r.quest and b[12] then return true end
   return false
 end
+-- change the "Bottom" ticks and keep your own section order in step (rev 31): a section whose
+-- types are now all ticked goes under the free slots (above a class section you keep last); one
+-- that isn't any more goes back just above them, if it's still under them
+local function bottomChange(change)
+  local c = cfg()
+  local before, after = {}, {}
+  for _, s in ipairs(S.BiBBottomSections()) do before[s] = true end
+  local ord = type(c.order) == "table" and S.BiBOrder() or nil
+  change()
+  if ord then
+    for _, s in ipairs(S.BiBBottomSections()) do after[s] = true end
+    local function at(id) for i, x in ipairs(ord) do if x == id then return i end end end
+    for _, cat in ipairs(CATS) do
+      local s = cat.id
+      if after[s] and not before[s] and at(s) < at("empty") then
+        table.remove(ord, at(s))
+        table.insert(ord, ord[#ord] == "class" and at("class") > at("empty") and #ord or #ord + 1, s)
+      elseif before[s] and not after[s] and at(s) > at("empty") then
+        table.remove(ord, at(s)); table.insert(ord, at("empty"), s)
+      end
+    end
+    c.order = ord
+  end
+end
+S.BiBBottomChange = bottomChange
 function S.BiBSetTypeBottom(id, on)
   local c = cfg()
   c.typeBottom = type(c.typeBottom) == "table" and c.typeBottom or {}
-  c.typeBottom[id] = on and true or nil
-  S:RefreshBiB(true)
+  bottomChange(function() c.typeBottom[id] = on and true or nil end)
+  S.BiBOrderChanged()
 end
 
 local function seenAt(r)
@@ -582,8 +649,10 @@ local function sections(list, c, onlyBag)
       end
     end
     for _, r in ipairs(s.bottom) do s.items[#s.items + 1] = r end
-    -- a section made only of bottom types goes to the end of the window
-    if #s.bottom > 0 and #s.bottom == #s.items then s.rank = s.rank + 1000 end
+    -- one box per bag: a bag holding only bottom types goes to the end of the window. With sections
+    -- your section order alone decides (rev 31: this used to push Quest items / Everything else
+    -- under the sections you had put last - user 2026-12-23 "this is not sorting properly at all")
+    if c.split and #s.bottom > 0 and #s.bottom == #s.items then s.rank = s.rank + 1000 end
   end
   table.sort(out, function(a, b) return a.rank < b.rank end)
   for i = #out, 1, -1 do if #out[i].items == 0 then table.remove(out, i) end end
@@ -1376,7 +1445,6 @@ local function build(hidden)
     if PlaySound and SOUNDKIT and SOUNDKIT.IG_BACKPACK_CLOSE then PlaySound(SOUNDKIT.IG_BACKPACK_CLOSE) end
   end)
   if S.BiBOnBuild then pcall(S.BiBOnBuild, win) end
-  styleWindow(win, true)
   -- new-item glow pulse, and catch-up refreshes
   local acc, t = 0, 0
   win:HookScript("OnUpdate", function(_, el)
@@ -1565,7 +1633,7 @@ local function swatch(parent, label, col, onChange)
   f.edge = f:CreateTexture(nil, "BACKGROUND"); f.edge:SetPoint("TOPLEFT", f.box, -1, 1); f.edge:SetPoint("BOTTOMRIGHT", f.box, 1, -1); f.edge:SetColorTexture(0, 0, 0, 1)
   f.label = UI:Text(f, label, "small"); f.label:SetPoint("LEFT", f.box, "RIGHT", 8, 0)
   local function show() local c = col(); f.box:SetColorTexture(c[1], c[2], c[3], 1) end
-  f:SetScript("OnClick", function() if UI.PickColor then UI.PickColor(col(), function() show(); onChange() end) end end)
+  f:SetScript("OnClick", function() if S.UI and S.UI.PickColor then S.UI.PickColor(col(), function() show(); onChange() end) end end)
   f.Refresh = show
   show()
   return f
@@ -1607,7 +1675,7 @@ function S:ShowBiBOptions(tab)
   local function label(pg, text) local t = UI:Text(pg, text, "small"); t:SetPoint("TOPLEFT", 0, y - 4); return t end
   label(p, "Background")
   local bgDrop = UI:Dropdown(p, 200, {
-    { value = "theme", text = "Command Center theme" }, { value = "solid", text = "Solid colour" },
+    { value = "theme", text = "Theme (matches the windows)" }, { value = "solid", text = "Solid colour" },
     { value = "dark", text = "Dark dialog" }, { value = "dialog", text = "Dialog" }, { value = "tooltip", text = "Tooltip" },
     { value = "marble", text = "Marble" }, { value = "rock", text = "Rock" },
   }, cfg().bg, function(v) cfg().bg = v; re() end)
@@ -1622,7 +1690,7 @@ function S:ShowBiBOptions(tab)
   sw2:SetPoint("TOPLEFT", 136, y); y = y - 28
   label(p, "Slots")
   local slotDrop = UI:Dropdown(p, 200, {
-    { value = "theme", text = "Command Center theme" }, { value = "custom", text = "Custom colour" },
+    { value = "theme", text = "Theme (matches the windows)" }, { value = "custom", text = "Custom colour" },
     { value = "blizzard", text = "Game style" }, { value = "none", text = "No background" },
   }, cfg().slot, function(v) cfg().slot = v; re() end)
   slotDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
@@ -1634,7 +1702,7 @@ function S:ShowBiBOptions(tab)
   slider(p, "round", "Slot roundness", 0, 5, 1, function(v) return RN[math.floor(v + 0.5)] or "" end)
   local euiCb = UI:Check(p, "Match EllesmereUI's look (when EllesmereUI is on)", cfg().ellesmere ~= false, function(v)
     cfg().ellesmere = v; if S.BiBRestyle then S.BiBRestyle() end
-  end, "With EllesmereUI running, the bags and bank windows use its dark panel, its accent colour, its font and flat slots.")
+  end, "With EllesmereUI running, every B.O.A.B. window uses its dark panel, its accent colour, its font and flat slots.")
   euiCb:SetPoint("TOPLEFT", 0, y); y = y - 24
   ctl[#ctl + 1] = function() euiCb:SetChecked(cfg().ellesmere ~= false) end
   ctl[#ctl + 1] = function() sw1.Refresh(); sw2.Refresh(); sw3.Refresh(); eTheme:SetChecked(cfg().edgeTheme) end
@@ -1703,10 +1771,10 @@ function S:ShowBiBOptions(tab)
         row:SetPoint("TOPLEFT", 0, rowY - (i - 1) * 21)
         row.n = UI:Text(row, "", "small"); row.n:SetPoint("LEFT", 4, 0); row.n:SetWidth(170)
         local function mk(txt, x, fn, tip) local b = UI:Button(row, txt, txt:len() > 2 and 56 or 26, 18, fn, tip); b:SetPoint("LEFT", x, 0); return b end
-        row.up = mk("^", 180, function() S.BiBMoveSection(row.id, -1); drawOrder() end, "Move up")
-        row.down = mk("v", 210, function() S.BiBMoveSection(row.id, 1); drawOrder() end, "Move down")
-        row.top = mk("Top", 244, function() S.BiBMoveSection(row.id, "top"); drawOrder() end, "First in the window")
-        row.bot = mk("Bottom", 304, function() S.BiBMoveSection(row.id, "bottom"); drawOrder() end, "Last in the window")
+        row.up = mk("^", 180, function() S.BiBMoveSection(row.id, -1) end, "Move up")
+        row.down = mk("v", 210, function() S.BiBMoveSection(row.id, 1) end, "Move down")
+        row.top = mk("Top", 244, function() S.BiBMoveSection(row.id, "top") end, "First in the window")
+        row.bot = mk("Bottom", 304, function() S.BiBMoveSection(row.id, "bottom") end, "Last in the window")
         secRows[i] = row
       end
       row.id = id
@@ -1718,7 +1786,7 @@ function S:ShowBiBOptions(tab)
   drawOrder()
   ctl[#ctl + 1] = drawOrder
   y = rowY - (#CATS + 1) * 21 - 6         -- every section + Free slots
-  local resetOrd = UI:Button(p, "Default order", 110, 20, function() cfg().order = nil; drawOrder(); re() end)
+  local resetOrd = UI:Button(p, "Default order", 110, 20, function() cfg().order = nil; S.BiBOrderChanged() end)
   resetOrd:SetPoint("TOPLEFT", 0, y); y = y - 26
 
   -- Show --------------------------------------------------------------
@@ -1757,15 +1825,16 @@ function S:ShowBiBOptions(tab)
     UI:Confirm("Put every B.O.A.B. look and sorting option back to how it started?", function()
       local c = cfg()
       for k, v in pairs(DEF) do if k ~= "on" and k ~= "bankMemory" and k ~= "bankWindow" and not k:find("^open") then c[k] = copy(v) end end
-      opts.refresh(); re()
+      rebuildTypeRank(); S.BiBRestyle(); opts.refresh()
     end, "Reset")
   end)
   reset:SetPoint("TOPLEFT", 0, y)
 
   opts.refresh = function() for _, f in ipairs(ctl) do pcall(f) end end
-  local foot = UI:Text(opts, "|cff888888Changes show straight away. /ccenter bib opens your bags, /ccenter bank your bank.|r", "small")
+  S.BiBOptionsRefresh = function() if opts:IsShown() then opts.refresh() end end
+  local foot = UI:Text(opts, "|cff888888Changes show straight away.|r", "small")
   foot:SetPoint("BOTTOMLEFT", 18, 16)
-  local openB = UI:Button(opts, "Open B.O.A.B.", 90, 22, function() S:ShowBiB() end)
+  local openB = UI:Button(opts, "Open my bags", 120, 22, function() S:ShowBiB() end)
   openB:SetPoint("BOTTOMRIGHT", -16, 12)
   opts:HookScript("OnShow", function() opts.refresh() end)
   opts.tabs = tabs
@@ -2881,7 +2950,7 @@ function S:RefreshBiBBank()
       if showHeads and c.headers ~= false and s.name and s.name ~= "" and #secs > 1 then
         hn = hn + 1
         local h = bankHeader(hn)
-        h:ClearAllPoints(); h:SetPoint("TOPLEFT", x0, -y); h:SetText("|cff" .. hexOf(th.gold) .. s.name .. "|r"); h:Show()
+        h:ClearAllPoints(); h:SetPoint("TOPLEFT", x0, -y); h:SetText("|cff" .. hexOf(s.color or th.gold) .. s.name .. "|r"); h:Show()
         y = y + HDR_H
       end
       for i, r in ipairs(s.items) do
@@ -2905,6 +2974,11 @@ function S:RefreshBiBBank()
         b:SetSize(size, size)
         b:ClearAllPoints(); b:SetPoint("TOPLEFT", x0 + col * (size + sp), -(y + row * (size + sp)))
         b.bg:SetColorTexture(th.field[1], th.field[2], th.field[3], 0.85)
+        local ef = euiFont() or ""
+        if b.fontK ~= ef then
+          b.fontK = ef
+          if ef ~= "" then pcall(b.count.SetFont, b.count, ef, 11, "OUTLINE") elseif NumberFontNormal then b.count:SetFontObject(NumberFontNormal) end
+        end
         if r.empty then
           -- a free slot (from the saved copy): empty, with a count when they're folded into one
           b.icon:SetTexture(nil)
@@ -3089,8 +3163,8 @@ local function colorMenu(anchor, bx)
   for _, pc in ipairs(BOX_COLORS) do
     items[#items + 1] = { text = "|cff" .. hexOf(pc[2]) .. pc[1] .. "|r", func = function() bx.color = { unpack(pc[2]) }; S:RefreshBiBBank() end }
   end
-  if UI.PickColor then
-    items[#items + 1] = { text = "Pick any colour...", func = function() later(function() UI.PickColor(bx.color, function() S:RefreshBiBBank() end) end) end }
+  if S.UI and S.UI.PickColor then
+    items[#items + 1] = { text = "Pick any colour...", func = function() later(function() S.UI.PickColor(bx.color, function() S:RefreshBiBBank() end) end) end }
   end
   UI:Menu(anchor, items)
 end
@@ -3414,7 +3488,6 @@ local function buildBank()
     -- closing BiB's bank at the banker ends the visit, like closing the game's bank
     if bankOpen and S.BiBBankTakingOver and S.BiBBankTakingOver() and S.BiBEndBankVisit then S.BiBEndBankVisit() end
   end)
-  styleWindow(bankWin)
 end
 
 ---------------------------------------------------------------------------
@@ -3615,7 +3688,6 @@ function S:ToggleBiBGuildLog()
   if logWin and logWin:IsShown() then logWin:Hide() return end
   if not logWin then
     logWin = UI:Window("CC_BiBGuildLog", "Guild bank log", 460, 420)
-    styleWindow(logWin)
     logWin:SetFrameStrata("HIGH")
     logWin.rows = {}
     logWin.whichBtn = UI:Button(logWin, "Show: All tabs", 160, 20, function(self) logMenu(self) end, "Pick a tab, all tabs, or the gold log.")
@@ -3764,7 +3836,6 @@ local function extrasSection()
     if kwin and kwin:IsShown() then kwin:Hide() return end
     if not kwin then
       kwin = UI:Window("CC_BiBKeys", "Keys", 320, 160)
-      styleWindow(kwin)
       kwin:SetFrameStrata("HIGH")
       kwin.rows = {}
       kwin.empty = UI:Text(kwin, "|cff888888You don't have any keys.|r", "small", "CENTER"); kwin.empty:SetPoint("TOP", 0, -56)
@@ -4159,6 +4230,7 @@ local ROWH = 24
 local function drawTypes()
   if not twin then return end
   local ord = S.BiBTypeOrder()
+  local g = TH().gold; twin.mark:SetColorTexture(g[1], g[2], g[3], 1)
   local bot = type(cfg().typeBottom) == "table" and cfg().typeBottom or {}
   for i, id in ipairs(ord) do
     local row = twin.rows[i]
@@ -4176,7 +4248,7 @@ function S:ShowBiBTypeOrder()
     local n = #TYPES
     twin = UI:Window("CC_BiBTypes", "Type order", 380, n * ROWH + 150)
     twin.note = UI:Text(twin, "", "small"); twin.note:SetPoint("TOPLEFT", 18, -40); twin.note:SetWidth(344)
-    local hint = UI:Text(twin, "|cff888888Drag a row to move it.  Bottom = keep at the bottom of the bag, after the free slots.|r", "small")
+    local hint = UI:Text(twin, "|cff888888Drag a row to move it.  Bottom = last in its section (hover a tick box for more).|r", "small")
     hint:SetPoint("TOPLEFT", 18, -56); hint:SetWidth(344)
     twin.list = CreateFrame("Frame", nil, twin); twin.list:SetPoint("TOPLEFT", 14, -86); twin.list:SetSize(352, n * ROWH)
     twin.mark = twin.list:CreateTexture(nil, "OVERLAY"); twin.mark:SetHeight(2); twin.mark:SetColorTexture(1, 0.82, 0, 1); twin.mark:Hide()
@@ -4197,7 +4269,7 @@ function S:ShowBiBTypeOrder()
       row.up = UI:Button(row, "^", 24, 18, function() S.BiBMoveType(row.id, -1); drawTypes() end, "Move up"); row.up:SetPoint("LEFT", 178, 0)
       row.down = UI:Button(row, "v", 24, 18, function() S.BiBMoveType(row.id, 1); drawTypes() end, "Move down"); row.down:SetPoint("LEFT", row.up, "RIGHT", 2, 0)
       row.bot = UI:Check(row, "Bottom", false, function(v) S.BiBSetTypeBottom(row.id, v); drawTypes() end,
-        "Keep these at the bottom of the bag - everything else fills from the top.")
+        "These go last in their section. When every type of a section is ticked, the section moves under the free slots (see Section order).")
       row.bot:SetPoint("LEFT", row.down, "RIGHT", 10, 0)
       row:RegisterForDrag("LeftButton")
       row:SetScript("OnDragStart", function(self)
@@ -4221,7 +4293,7 @@ function S:ShowBiBTypeOrder()
     end
     local byType = UI:Button(twin, "Sort by type", 100, 22, function() cfg().sort = "type"; S:RefreshBiB(true); drawTypes() end, "Switch B.O.A.B. to sorting by type.")
     byType:SetPoint("BOTTOMLEFT", 16, 16)
-    local reset = UI:Button(twin, "Default order", 106, 22, function() cfg().typeOrder = nil; cfg().typeBottom = nil; rebuildTypeRank(); S:RefreshBiB(true); drawTypes() end,
+    local reset = UI:Button(twin, "Default order", 106, 22, function() cfg().typeOrder = nil; S.BiBBottomChange(function() cfg().typeBottom = nil end); rebuildTypeRank(); S.BiBOrderChanged(); drawTypes() end,
       "Back to the normal order, nothing kept at the bottom.")
     reset:SetPoint("LEFT", byType, "RIGHT", 6, 0)
     local done = UI:Button(twin, "Done", 60, 22, function() twin:Hide() end); done:SetPoint("BOTTOMRIGHT", -16, 16)
