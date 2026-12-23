@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 29) end
+if S.ModuleRev then S:ModuleRev("BiB", 30) end
 local UI = S.UI
 
 local CC = C_Container
@@ -258,11 +258,13 @@ local CAT_RANK, CAT_NAME = {}, {}
 for i, c in ipairs(CATS) do CAT_RANK[c.id] = i; CAT_NAME[c.id] = c.name end
 CAT_RANK.empty = 99; CAT_NAME.empty = "Free slots"
 
--- your section order (Options > Sorting): ids top to bottom
+-- your section order (Options > Sections): ids top to bottom. "empty" (Free slots) is in it too
+-- since rev 30 (last by default), so a section can go under the free slots - like the class box
+-- moved to the Bottom (user 2026-12-23: "Not sorting class section down like intended").
 function S.BiBOrder()
   local c = cfg()
   local out, seen = {}, {}
-  for _, id in ipairs(type(c.order) == "table" and c.order or {}) do if CAT_NAME[id] and id ~= "empty" and not seen[id] then seen[id] = true; out[#out + 1] = id end end
+  for _, id in ipairs(type(c.order) == "table" and c.order or {}) do if CAT_NAME[id] and not seen[id] then seen[id] = true; out[#out + 1] = id end end
   -- a section that isn't in your saved order yet (new in an update) goes in after the one before
   -- it in the default order, not to the end
   for i, cat in ipairs(CATS) do
@@ -276,6 +278,13 @@ function S.BiBOrder()
       end
       table.insert(out, at, cat.id)
     end
+  end
+  -- free slots: last unless you moved them - but a saved order from before rev 30 that ends with
+  -- the class section (you sent it to the Bottom) keeps it under the free slots
+  if not seen.empty then
+    local saved = type(c.order) == "table" and c.order or nil
+    if saved and saved[#saved] == "class" and out[#out] == "class" then table.insert(out, #out, "empty")
+    else out[#out + 1] = "empty" end
   end
   return out
 end
@@ -544,7 +553,7 @@ local function sections(list, c, onlyBag)
       if c.reagentSplit and reagentBag and r.bag == reagentBag then s = sec("reagent", REAGENT_NAME, 200)
       elseif c.split then s = sec("bag" .. r.bag, bagName(r.bag), r.bag)
       elseif c.group then
-        if r.empty then s = sec("empty", CAT_NAME.empty, 99) else s = sec(r.cat, CAT_NAME[r.cat] or r.cat, ranks[r.cat] or 50) end
+        if r.empty then s = sec("empty", CAT_NAME.empty, ranks.empty or 99) else s = sec(r.cat, CAT_NAME[r.cat] or r.cat, ranks[r.cat] or 50) end
         if r.cat == "class" and not s.color then
           local _, cname = myClass()
           s.name = cname and (cname .. " items") or s.name
@@ -1708,7 +1717,7 @@ function S:ShowBiBOptions(tab)
   end
   drawOrder()
   ctl[#ctl + 1] = drawOrder
-  y = rowY - #CATS * 21 - 6
+  y = rowY - (#CATS + 1) * 21 - 6         -- every section + Free slots
   local resetOrd = UI:Button(p, "Default order", 110, 20, function() cfg().order = nil; drawOrder(); re() end)
   resetOrd:SetPoint("TOPLEFT", 0, y); y = y - 26
 
