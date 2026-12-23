@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 32) end
+if S.ModuleRev then S:ModuleRev("BiB", 33) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -45,7 +45,7 @@ local DEF = {
   bankMemory = true,                 -- remember the bank so it can be seen from anywhere
   bankWindow = true,                 -- at the banker: BiB's bank window instead of the game's
   ellesmere = true,                  -- with EllesmereUI running: its look (rev 29)
-  hearth = "bar",                    -- the hearthstone's own button: bar / title / foot / tile / off (rev 32)
+  hearth = "bar",                    -- the hearthstone's own button: bar (the active bar) / title / foot / tile / off
 }
 own.BiBDEF = DEF                       -- for Host.lua's merge (rev 29): a default doesn't beat a choice
 local function copy(v) if type(v) ~= "table" then return v end local c = {} for k, x in pairs(v) do c[k] = copy(x) end return c end
@@ -873,6 +873,9 @@ local function trackMenu(self, btn)
       S.BiBTrack(id, not on)
       S:Print(on and "No longer tracked." or ("Tracked - see the bottom of your bank window (" .. (S.standalone and "/boab bank" or "/ccenter bank") .. ")."))
     end },
+    id ~= 6948 and { text = S.BiBHearth.find(id) and "Take it off the active bar" or "Put it on the active bar", func = function()
+      if S.BiBHearth.find(id) then S.BiBHearth.remove(id) else S.BiBHearth.add(id) end
+    end } or nil,
   })
 end
 -- Slot buttons are only ever made out of combat (rev 29): one made in combat is tainted for the
@@ -1080,22 +1083,57 @@ local refreshBagBar
 ---------------------------------------------------------------------------
 -- The hearthstone's own button (rev 32, user 2026-12-23: "Make hearthstone its own unique button",
 -- then "Add all as options in settings but make c default"). cfg().hearth:
---   "bar"   travel bar under the search box: hearthstone (home, ready / time left) + other travel items
+--   "bar"   on the active bar under the search box (home, ready / time left)
 --   "title" small button in the title bar     "foot" home button on a row above the bottom line
 --   "tile"  big tile at the top of the items   "off"  a normal slot
 -- The icon is the item's REAL slot button (right-click uses it like anywhere in the bags, its click
 -- area covers the whole card). Left-click needs a secure button on top: those are never on the
 -- window in combat - PLAYER_REGEN_DISABLED (still before the lockdown) takes them off, or the game
 -- would refuse to open / close / move the bags in a fight. A hearthstone can't be used then anyway.
+--
+-- The active bar (rev 33, user 2026-12-23: "Make this a configurable active bar ... usable items /
+-- items with cooldowns ... flasks they check for time remaining, show how many you have left or if
+-- the buff is missing ... with nothing set it is just used for the hearth stone"):
+-- cfg().activeBar[character] = { { id = item, warn = true / false / nil (automatic) }, ... }.
+-- Each item is a tile: how many you have (all stacks), its cooldown, and its buff's time left or
+-- "OFF" in red. The tile holds the smallest stack's real slot button (so right-click works in a
+-- fight too); other stacks stay in their sections. Items you've run out of stay on the bar, grey.
+-- Buffs can't be read in combat on Forever: the bar remembers when they end and watches your casts.
 ---------------------------------------------------------------------------
 do
   local HEARTH = 6948
-  -- other items that take you somewhere (ids + spells checked against ForeverDB 2026-12-23)
-  local TRAVEL = {}
-  for _, id in ipairs({ 18984, 18986, 260819, 18149, 18150, 21711, 22589, 22630, 22631, 22632 }) do TRAVEL[id] = true end
+  local MAX = 16
+  -- food and drink that leave a buff: buff spell -> items (from ForeverDB 2026-12-23: the buff isn't
+  -- the item's own spell, that one is "Food" / "Drink")
+  local FOOD, WEAPON = {}, {}
+  local CURE = { [3386] = true }            -- elixirs that only cure something: no buff to miss
+  for spell, ids in pairs({
+    [19705] = { 7806, 7807, 7808, 11584, 17197, 17198, 17199 },
+    [19709] = { 12211 },
+    [19710] = { 16971 },
+    [25661] = { 21023 },
+    [1225779] = { 238638 },
+    [1248406] = { 3663, 3665, 3666, 3729, 5472, 5474, 5479, 5525, 5526, 5527, 6038, 6888, 12213, 12214, 12215, 12218, 16766, 17222, 250068, 250078, 250080, 250081, 263509, 268912, 268913 },
+    [1248420] = { 1017, 2680, 2684, 3662, 3664, 3727, 3728, 12209, 12212, 13851, 18045, 20074, 250069, 250072, 287973 },
+    [1248421] = { 1082, 2682, 2683, 4457, 5477, 12210, 12216, 12224, 18254, 250066, 250067, 250073, 250075, 250076, 250077, 250079, 263512 },
+    [1248422] = { 724, 2681, 2685, 2687, 2888, 3220, 3726, 5480, 6890, 20452, 250065, 250070, 250071, 250074, 274976 },
+    [1248688] = { 733 },
+    [1249519] = { 787, 4592, 6290, 8364, 13927, 13932, 13934 },
+    [1249520] = { 5095, 6887, 13931, 13933, 13935, 21072, 21217, 274971 },
+    [1249521] = { 4593, 4594, 5476, 6316, 8957, 13930 },
+    [1249523] = { 13928, 13929, 287974 },
+    [1249907] = { 10841 },
+    [1249926] = { 249871, 249872, 249873, 249874, 249875, 249876 },
+    [1249927] = { 249865, 249866, 249867, 249868, 249869, 249870 },
+    [1294007] = { 267341 },
+    [1319310] = { 286152 },
+  }) do for _, id in ipairs(ids) do FOOD[id] = spell end end
+  -- sharpening stones, weightstones, oils, poisons: they go on your weapon, not on you
+  for _, id in ipairs({ 2862, 2863, 2871, 2892, 2893, 3239, 3240, 3241, 3775, 3776, 3824, 3829, 5237, 6947, 6949, 6950, 6951, 7964, 7965, 8926, 8927, 8928, 8984, 8985, 9186, 10918, 10920, 10921, 10922, 12404, 12643, 18262, 20744, 20745, 20748, 20749, 20750, 20844, 23122, 23123, 217345, 217346, 217347, 226374, 234444, 287978, 287980 }) do WEAPON[id] = true end
   local BAR_H, TILE_W = 38, 42
   local cards, used, want, overs = {}, {}, {}, {}
-  local READY, WAIT = { 0.5, 0.86, 0.35 }, { 1, 0.82, 0 }
+  local READY, WAIT, OFF = { 0.5, 0.86, 0.35 }, { 1, 0.82, 0 }, { 1, 0.3, 0.25 }
+  HS.items = {}
 
   function HS.mode()
     local m = cfg().hearth
@@ -1118,9 +1156,9 @@ do
       o:RegisterForClicks("LeftButtonUp", "RightButtonUp"); o:SetAttribute("type2", "item")
     end
     -- holding an item: put it down there, don't use the hearthstone
-    o:SetScript("OnReceiveDrag", function(self) if self.rec and not combat() then pickup(self.rec.bag, self.rec.slot) end end)
+    o:SetScript("OnReceiveDrag", function(self) if self.rec and self.rec.bag and not combat() then pickup(self.rec.bag, self.rec.slot) end end)
     o:SetScript("PreClick", function(self, btn)
-      if btn == "LeftButton" and self.rec and not combat() and CursorHasItem and CursorHasItem() then
+      if btn == "LeftButton" and self.rec and self.rec.bag and not combat() and CursorHasItem and CursorHasItem() then
         self:SetAttribute("type1", nil); self.held = true
         pickup(self.rec.bag, self.rec.slot)
       end
@@ -1133,12 +1171,14 @@ do
       local rec = self.rec
       if not rec then return end
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      if GameTooltip.SetBagItem then GameTooltip:SetBagItem(rec.bag, rec.slot) end
-      GameTooltip:AddLine("|cff888888Click to use. Drag it to an action bar.|r")
+      if rec.bag and GameTooltip.SetBagItem then GameTooltip:SetBagItem(rec.bag, rec.slot)
+      elseif GameTooltip.SetItemByID then GameTooltip:SetItemByID(tonumber(rec.id)) end
+      if rec.tile then HS.tipLines(rec.tile) end
+      GameTooltip:AddLine("|cff888888Click to use." .. (rec.bag and " Drag it to an action bar." or "") .. "|r")
       GameTooltip:Show()
     end)
     o:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    o:SetScript("OnDragStart", function(self) if self.rec and not combat() then pickup(self.rec.bag, self.rec.slot) end end)
+    o:SetScript("OnDragStart", function(self) if self.rec and self.rec.bag and not combat() then pickup(self.rec.bag, self.rec.slot) end end)
     -- Shift-click (link), and the item menu's key: the same as on any slot
     o:SetScript("PostClick", function(self)
       HS.pressed = nil
@@ -1148,7 +1188,7 @@ do
         return
       end
       local rec = self.rec
-      if not rec or not (IsModifiedClick and IsModifiedClick()) or not HandleModifiedItemClick then return end
+      if not rec or not rec.bag or not (IsModifiedClick and IsModifiedClick()) or not HandleModifiedItemClick then return end
       local link = CC and CC.GetContainerItemLink and CC.GetContainerItemLink(rec.bag, rec.slot)
       local loc = ItemLocation and ItemLocation.CreateFromBagAndSlot and ItemLocation:CreateFromBagAndSlot(rec.bag, rec.slot)
       if link then pcall(HandleModifiedItemClick, link, loc) end
@@ -1176,35 +1216,234 @@ do
     for _, b in ipairs(used) do b:SetHitRectInsets(0, 0, 0, 0); b:SetParent(holder(b.bag)) end
     wipe(used); wipe(want)
     for _, f in pairs(cards) do f:Hide() end
-    HS.rec, HS.travel, HS.main = nil, {}, nil
+    HS.rec, HS.main = nil, nil
+    wipe(HS.items)
+    if HS.gear then HS.gear:Hide(); HS.catch:Hide() end
+    HS.height = 0
   end
-  -- take the hearthstone (and, for the bar, the travel items that fit) out of the list
+
+  -- your items on the bar -------------------------------------------------
+  function HS.list()
+    local c = cfg()
+    c.activeBar = type(c.activeBar) == "table" and c.activeBar or {}
+    local key = S.BiBCharKey and S.BiBCharKey()
+    if not key then return {} end                        -- (not known yet while logging in)
+    if type(c.activeBar[key]) ~= "table" then c.activeBar[key] = {} end
+    return c.activeBar[key]
+  end
+  function HS.find(id)
+    id = tonumber(id)
+    for i, e in ipairs(HS.list()) do if e.id == id then return i, e end end
+  end
+  function HS.changed()
+    S:RefreshBiB(true)
+    if HS.drawSetup then HS.drawSetup() end
+  end
+  function HS.add(id)
+    id = tonumber(id)
+    if not id or id == HEARTH or HS.find(id) then return false end
+    local l = HS.list()
+    if #l >= MAX then S:Print("The active bar is full (" .. MAX .. " items). Take one off first.") return false end
+    l[#l + 1] = { id = id }
+    HS.changed()
+    return true
+  end
+  function HS.remove(id)
+    local i = HS.find(id)
+    if i then table.remove(HS.list(), i); HS.changed() end
+  end
+  function HS.move(id, by)
+    local l, i = HS.list(), HS.find(id)
+    local to = i and i + by
+    if to and to >= 1 and to <= #l then l[i], l[to] = l[to], l[i]; HS.changed() end
+  end
+  -- an item dropped from the cursor
+  function HS.drop()
+    local kind, id
+    if GetCursorInfo then kind, id = GetCursorInfo() end
+    if kind ~= "item" then return end
+    if ClearCursor then ClearCursor() end
+    HS.add(id)
+  end
+
+  -- buffs ------------------------------------------------------------------
+  local memo = {}                          -- item id -> { up = , ends = , known = } as last seen
+  local function useSpell(id)
+    local f = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+    if not f then return end
+    local ok, name, spell = pcall(f, id)
+    if ok then return clean(name), clean(spell) end
+  end
+  local function class(id)
+    if not GIII then return end
+    local ok, _, _, _, _, _, cl, sub = pcall(GIII, id)
+    if ok then return cl, sub end
+  end
+  local function lasts() local c = cfg(); c.buffLasts = type(c.buffLasts) == "table" and c.buffLasts or {}; return c.buffLasts end
+  -- should a missing buff be pointed out? your own choice, else: elixirs, flasks, food that leaves a
+  -- buff, weapon oils / stones / poisons, and anything else once it was seen giving a buff of 5 min +
+  -- (potions never by themselves)
+  function HS.warns(e)
+    if e.warn ~= nil then return e.warn end
+    if FOOD[e.id] or WEAPON[e.id] then return true end
+    local cl, sub = class(e.id)
+    if cl == 0 and (sub == 2 or sub == 3) and not CURE[e.id] then return true end
+    return not (cl == 0 and sub == 1) and (tonumber(lasts()[e.id]) or 0) >= 300
+  end
+  local function hidden()
+    if combat() then return true end
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+      local ok, v = pcall(C_Secrets.ShouldAurasBeSecret)
+      if ok and not (issecretvalue and issecretvalue(v)) and v then return true end
+    end
+    return false
+  end
+  local function nameOfSpell(s)
+    local ok, n = pcall(function() return (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(s)) or (GetSpellInfo and (GetSpellInfo(s))) end)
+    return ok and clean(n) or nil
+  end
+  local function aura(spell, name)
+    local A = C_UnitAuras
+    if not A then return nil, false end
+    local ok, d = false, nil
+    if spell and A.GetPlayerAuraBySpellID then ok, d = pcall(A.GetPlayerAuraBySpellID, spell) end
+    if not d and name and A.GetAuraDataBySpellName then
+      local ok2, d2 = pcall(A.GetAuraDataBySpellName, "player", name, "HELPFUL")
+      ok, d = ok or ok2, ok2 and d2 or nil
+    end
+    return d, ok
+  end
+  -- returns up (true / false / nil = can't tell), seconds left (nil = no limit / unknown)
+  local function buff(id)
+    local m = memo[id] or {}; memo[id] = m
+    local now = GetTime()
+    if WEAPON[id] then
+      local ok, main, mainT, _, _, off, offT = pcall(function() return GetWeaponEnchantInfo() end)
+      if ok and not (issecretvalue and (issecretvalue(main) or issecretvalue(mainT) or issecretvalue(off) or issecretvalue(offT))) then
+        -- (main / off hand: the first one to run out counts)
+        local t
+        if main and tonumber(mainT) then t = mainT / 1000 end
+        if off and tonumber(offT) then t = math.min(t or math.huge, offT / 1000) end
+        m.known, m.up, m.ends = true, (main or off) and true or false, t and now + t or nil
+      end
+    elseif not hidden() then
+      local uname, uspell = useSpell(id)
+      local spell = FOOD[id] or uspell
+      local d, ok = aura(spell, FOOD[id] and nameOfSpell(spell) or uname)
+      if ok then
+        local ends, du = d and clean(d.expirationTime) or nil, d and clean(d.duration) or nil
+        m.known, m.up, m.ends = true, d and true or false, type(ends) == "number" and ends > 0 and ends or nil
+        if type(du) == "number" and du > 0 then lasts()[id] = du end
+      end
+    end
+    if not m.known then return nil end
+    if m.up and m.ends then
+      if m.ends <= now then return false end
+      return true, m.ends - now
+    end
+    return m.up
+  end
+  -- keep every item's buff in mind while it can be read, bags open or not: a fight can start any time
+  local peekQueued
+  local function peek()
+    peekQueued = false
+    if not S.db or combat() or HS.fighting or hidden() then return end
+    for _, e in ipairs(HS.list()) do buff(e.id) end
+  end
+  local function peekSoon(wait)
+    if peekQueued then return end
+    peekQueued = true
+    C_Timer.After(wait, peek)
+  end
+  S:On("UNIT_AURA", function(_, unit) if clean(unit) == "player" and not combat() and S.db and #HS.list() > 0 then peekSoon(0.5) end end)
+  S:On("UNIT_INVENTORY_CHANGED", function(_, unit) if clean(unit) == "player" and not combat() and S.db and #HS.list() > 0 then peekSoon(0.5) end end)
+  S:On("PLAYER_ENTERING_WORLD", function() peekSoon(3) end)
+  S:On("PLAYER_REGEN_ENABLED", function() peekSoon(0.5) end)      -- what changed during the fight
+  -- your own casts can be read in a fight, the buffs they give can't
+  S:On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spell)
+    spell = clean(spell)
+    if clean(unit) ~= "player" or not spell or not S.db then return end
+    for _, e in ipairs(HS.list()) do
+      if WEAPON[e.id] then
+        local _, s = useSpell(e.id)
+        if s == spell then memo[e.id] = { known = true, up = true } end
+      elseif not FOOD[e.id] then
+        local _, s = useSpell(e.id)
+        local du = tonumber(lasts()[e.id])
+        if s == spell and (du or HS.warns(e)) then memo[e.id] = { known = true, up = true, ends = du and GetTime() + du or nil } end
+      end
+    end
+  end)
+  local function cooldown(id)
+    local ok, st, du = pcall(function()
+      if CC and CC.GetItemCooldown then return CC.GetItemCooldown(id) end
+      if C_Item and C_Item.GetItemCooldown then return C_Item.GetItemCooldown(id) end
+      return GetItemCooldown(id)
+    end)
+    st, du = ok and clean(st) or nil, ok and clean(du) or nil
+    if type(st) ~= "number" or type(du) ~= "number" or st <= 0 or du <= 2 then return nil end
+    local t = st + du - GetTime()
+    return t > 0 and t or nil
+  end
+  local function short(t)
+    if t >= 5400 then return math.floor(t / 3600 + 0.5) .. "h" end
+    if t >= 60 then return math.ceil(t / 60) .. "m" end
+    return math.ceil(t) .. "s"
+  end
+  local function long(t)
+    if t >= 5400 then return string.format("%.1f hours", t / 3600) end
+    if t >= 60 then return math.ceil(t / 60) .. " min" end
+    return math.ceil(t) .. " sec"
+  end
+  local function worn(id)
+    local f = (C_Item and C_Item.IsEquippedItem) or IsEquippedItem
+    local ok, v = pcall(function() return f and f(id) end)
+    return ok and clean(v) and true or false
+  end
+
+  -- take the hearthstone and your bar's items out of the list (one stack each, the smallest)
   function HS.pull(list, w)
     reset()
-    local m = HS.mode()
-    if m == "off" then return list end
-    HS.room = m == "bar" and math.max(0, math.min(6, math.floor((w - 130) / TILE_W))) or 0
-    local out = {}
+    local m, l = HS.mode(), HS.list()
+    if m == "off" and #l == 0 then return list end
+    local pick, total, gone = {}, {}, {}
+    for _, e in ipairs(l) do total[e.id] = 0 end
     for _, r in ipairs(list) do
       local id = not r.empty and tonumber(r.id) or nil
-      if id == HEARTH and not HS.rec then HS.rec = r
-      elseif id and TRAVEL[id] and #HS.travel < HS.room then HS.travel[#HS.travel + 1] = r
-      else out[#out + 1] = r end
+      if id == HEARTH and m ~= "off" and not HS.rec then HS.rec = r; gone[r] = true
+      elseif id and total[id] then
+        total[id] = total[id] + (r.count or 1)
+        if not pick[id] or (r.count or 1) < (pick[id].count or 1) then pick[id] = r end
+      end
     end
+    for _, e in ipairs(l) do
+      HS.items[#HS.items + 1] = { e = e, id = e.id, r = pick[e.id], total = total[e.id] }
+      if pick[e.id] then gone[pick[e.id]] = true end
+    end
+    local out = {}
+    for _, r in ipairs(list) do if not gone[r] then out[#out + 1] = r end end
     return out
   end
   -- are they still in the same slots? (a quick repaint would draw another item in the card)
+  -- also brings the counts up to date
   function HS.still(list)
-    if HS.mode() == "off" then return true end
-    local at, stone, trips = {}, false, 0
+    if HS.mode() == "off" and #HS.items == 0 then return true end
+    local at, total = {}, {}
     for _, r in ipairs(list) do
       local id = not r.empty and tonumber(r.id) or nil
       at[r.bag .. ":" .. r.slot] = id
-      if id == HEARTH then stone = true elseif id and TRAVEL[id] then trips = trips + 1 end
+      if id then total[id] = (total[id] or 0) + (r.count or 1) end
     end
-    if stone ~= (HS.rec ~= nil) or math.min(trips, HS.room or 0) ~= #(HS.travel or {}) then return false end
+    if HS.mode() ~= "off" and (total[HEARTH] ~= nil) ~= (HS.rec ~= nil) then return false end
     if HS.rec and at[HS.rec.bag .. ":" .. HS.rec.slot] ~= HEARTH then return false end
-    for _, r in ipairs(HS.travel or {}) do if at[r.bag .. ":" .. r.slot] ~= tonumber(r.id) then return false end end
+    for _, t in ipairs(HS.items) do
+      if (total[t.id] ~= nil) ~= (t.r ~= nil) then return false end
+      if t.r and at[t.r.bag .. ":" .. t.r.slot] ~= t.id then return false end
+    end
+    for _, t in ipairs(HS.items) do
+      t.total = total[t.id] or 0
+      if t.total == 0 and t.f and worn(t.id) ~= (t.worn and true or false) then return false end
+    end
     return true
   end
 
@@ -1224,7 +1463,7 @@ do
   end
   -- the item's real slot button inside a card; its click area covers the card
   local function slotIn(f, r, size, x, y, w, h)
-    want[#want + 1] = { card = f, rec = r }
+    if r then want[#want + 1] = { card = f, rec = r } end
     local b = getButton(r.bag, r.slot)
     if not b then return end
     local hold = f.holders[r.bag]
@@ -1255,7 +1494,9 @@ do
     local t = st + du - GetTime()
     return t > 0 and t or nil
   end
+  local texts
   function HS.text()
+    for _, t in ipairs(HS.items) do if t.f then texts(t) end end
     local f, r = HS.main, HS.rec
     if not f or not r then return end
     local ok, home = pcall(function() return GetBindLocation and GetBindLocation() end)
@@ -1264,7 +1505,7 @@ do
     local t = left(r)
     local short = t and (t >= 60 and (math.ceil(t / 60) .. " min") or (math.ceil(t) .. " sec"))
     local col = t and WAIT or READY
-    f.state:SetText(t == false and "" or t and (f.kind == "bar" and ("Ready in " .. short) or short) or "Ready")
+    f.state:SetText(t == false and "" or t and (f.kind == "bar" and not f.tight and ("Ready in " .. short) or short) or "Ready")
     f.state:SetTextColor(col[1], col[2], col[3])
     f.home:SetText(home)
     if f.kind == "bar" then f.name:SetText(r.name or "Hearthstone") end
@@ -1275,13 +1516,100 @@ do
     end
   end
 
-  -- "bar": y0 = from the top of the window; returns the height it takes
+  -- one item's tile ----------------------------------------------------------
+  local function tile(i)
+    local f = card("item" .. i, win)
+    f.kind = "item"
+    if not f.top then
+      f.name:Hide(); f.home:Hide(); f.state:Hide()
+      f.icon = f:CreateTexture(nil, "ARTWORK"); f.icon:SetPoint("TOPLEFT", 2, -2); f.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+      f.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+      -- texts and the coloured edge sit above the slot button
+      f.top = CreateFrame("Frame", nil, f); f.top:SetAllPoints()
+      edgeLines(f.top)
+      f.time = f.top:CreateFontString(nil, "OVERLAY", nil, 7); f.time:SetPoint("TOP", 0, -3)
+      f.cd = f.top:CreateFontString(nil, "OVERLAY", nil, 7); f.cd:SetPoint("CENTER", 0, -1)
+      f.n = f.top:CreateFontString(nil, "OVERLAY", nil, 7); f.n:SetPoint("BOTTOMRIGHT", -3, 3)
+      -- (only reached when nothing lies on top: an item you've run out of, or in a fight)
+      f:EnableMouse(true)
+      f:SetScript("OnEnter", function(self)
+        if not self.t then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if GameTooltip.SetItemByID then GameTooltip:SetItemByID(self.t.id) end
+        HS.tipLines(self.t)
+        GameTooltip:AddLine("|cff888888Right-click: take it off the bar|r")
+        GameTooltip:Show()
+      end)
+      f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      f:SetScript("OnMouseUp", function(self, btn)
+        if btn ~= "RightButton" or not self.t then return end
+        local id = self.t.id
+        UI:Menu(self, { { text = (GII and GII(id)) or ("Item " .. id), title = true },
+          { text = "Take it off the active bar", func = function() HS.remove(id) end },
+          { text = "Set up the active bar...", func = function() HS.setup() end } })
+      end)
+    end
+    local font = euiFont() or "Fonts\\FRIZQT__.TTF"
+    if f.fontK ~= font then
+      f.fontK = font
+      for fs, size in pairs({ [f.time] = 10, [f.cd] = 12, [f.n] = 11 }) do
+        fs:SetFont("Fonts\\FRIZQT__.TTF", size, "OUTLINE")          -- (always loads; then the look's own)
+        pcall(fs.SetFont, fs, font, size, "OUTLINE")
+      end
+    end
+    f.top:SetFrameLevel(f:GetFrameLevel() + 6)
+    return f
+  end
+  texts = function(t)
+    local f = t.f
+    local up, secs = buff(t.id)
+    local warn = HS.warns(t.e)
+    local cd = cooldown(t.id)
+    t.up, t.secs, t.cd, t.missing = up, secs, cd, warn and up == false
+    -- the buff: time left, "ON" (no time known), or OFF when it should be there
+    local th, col = TH(), nil
+    if up then
+      col = secs and secs < 300 and WAIT or READY
+      f.time:SetText(secs and short(secs) or "ON")
+    elseif t.missing then col = OFF; f.time:SetText("OFF")
+    else f.time:SetText("") end
+    if col then f.time:SetTextColor(col[1], col[2], col[3]) end
+    if t.missing then setEdge(f.top, OFF[1], OFF[2], OFF[3], 1)
+    elseif up then setEdge(f.top, col[1], col[2], col[3], 0.9)
+    else setEdge(f.top, th.edge[1], th.edge[2], th.edge[3], 0) end
+    f.cd:SetText(cd and short(cd) or ""); f.cd:SetTextColor(1, 0.9, 0.5)
+    -- how many: every stack together (worn trinkets and other single things: no number)
+    local cl = class(t.id)
+    local none = t.total == 0 and not t.worn
+    f.n:SetText((none or t.total > 1 or (cl == 0 and t.total > 0)) and tostring(t.total) or "")
+    if none then f.n:SetTextColor(OFF[1], OFF[2], OFF[3]) else f.n:SetTextColor(1, 1, 1) end
+    if f.slotBtn then f.slotBtn.bibCount:SetText("") end       -- (that one is just this stack)
+  end
+  function HS.tipLines(t)
+    if not t.f then return end
+    if t.worn and t.total == 0 then GameTooltip:AddLine("Equipped", 1, 1, 1)
+    else GameTooltip:AddLine("You have " .. t.total .. " in your bags", 1, 1, 1) end
+    if t.up then GameTooltip:AddLine(t.secs and ("Buff: " .. long(t.secs) .. " left") or "Buff: active", READY[1], READY[2], READY[3])
+    elseif t.missing then GameTooltip:AddLine(WEAPON[t.id] and "Not on your weapon" or "Its buff is missing", OFF[1], OFF[2], OFF[3]) end
+    if t.cd then GameTooltip:AddLine("Ready in " .. long(t.cd), WAIT[1], WAIT[2], WAIT[3]) end
+  end
+
+  -- the bar: y0 = from the top of the window; returns the height it takes. The hearthstone's card
+  -- fills what the items leave free in the first row; more items go on rows below.
+  local GEAR = 18
   function HS.bar(y0, w)
-    if HS.mode() ~= "bar" or not (HS.rec or #HS.travel > 0) then return 0 end
-    local pad, x = cfg().pad, 0
-    if HS.rec then
+    local stone = HS.mode() == "bar" and HS.rec
+    local n = #HS.items
+    if not stone and n == 0 then return 0 end
+    local pad, inner = cfg().pad, w - GEAR
+    local first = math.max(0, math.floor((inner - (stone and 130 or -4)) / TILE_W))
+    local perRow = math.max(1, math.floor((inner + 4) / TILE_W))
+    first = math.min(first, n)
+    local x = 0
+    if stone then
       local f = card("bar", win); f.kind = "bar"
-      local cw = w - #HS.travel * TILE_W
+      local cw = inner - first * TILE_W
+      f.tight = cw < 230
       f:SetSize(cw, BAR_H); f:SetPoint("TOPLEFT", win, "TOPLEFT", pad, -y0)
       f.state:ClearAllPoints(); f.state:SetPoint("RIGHT", -10, 0)
       f.name:ClearAllPoints(); f.name:SetPoint("TOPLEFT", 42, -5); f.name:SetPoint("RIGHT", f.state, "LEFT", -6, 0)
@@ -1289,13 +1617,159 @@ do
       slotIn(f, HS.rec, 30, 4, 4, cw, BAR_H)
       HS.main, x = f, cw + TILE_W - BAR_H
     end
-    for i, r in ipairs(HS.travel) do
-      local f = card("travel" .. i, win); f.kind = "travel"
-      f:SetSize(BAR_H, BAR_H); f:SetPoint("TOPLEFT", win, "TOPLEFT", pad + x + (i - 1) * TILE_W, -y0)
-      slotIn(f, r, 30, 4, 4, BAR_H, BAR_H)
+    local rows = (stone or first > 0) and 1 or 0
+    for i, t in ipairs(HS.items) do
+      local tx, ty
+      if i <= first then tx, ty = x + (i - 1) * TILE_W, 0
+      else
+        local k = i - first - 1
+        tx, ty = (k % perRow) * TILE_W, math.floor(k / perRow) + ((stone or first > 0) and 1 or 0)
+        rows = math.max(rows, ty + 1)
+      end
+      local f = tile(i)
+      t.f, f.t = f, t
+      f:SetSize(BAR_H, BAR_H); f:SetPoint("TOPLEFT", win, "TOPLEFT", pad + tx, -(y0 + ty * TILE_W))
+      t.worn = t.total == 0 and worn(t.id)
+      f.slotBtn = nil
+      if t.r then
+        t.r.tile = t
+        f.slotBtn = slotIn(f, t.r, 34, 2, 2, BAR_H, BAR_H)
+      elseif t.worn then want[#want + 1] = { card = f, rec = { id = t.id, tile = t } } end
+      f.icon:SetShown(not f.slotBtn)
+      if not f.slotBtn then
+        local ok, icon = pcall(function() return C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(t.id) end)
+        f.icon:SetTexture(ok and icon or QMARK); f.icon:SetDesaturated(not t.worn); f.icon:SetAlpha(t.worn and 1 or 0.55)
+      end
     end
-    return BAR_H + 8
+    HS.height = rows * TILE_W - (TILE_W - BAR_H)
+    -- the little gear at the end: set the bar up
+    if not HS.gear then
+      local g = CreateFrame("Button", nil, win); HS.gear = g
+      g:SetSize(16, 20)
+      g.icon = UI:Icon(g, "settings", 12); g.icon:SetPoint("CENTER")
+      UI:Skin(g, function(self, th) self.icon:SetVertexColor(th.muted[1], th.muted[2], th.muted[3], 1) end)
+      g:SetScript("OnEnter", function(self)
+        local col = TH().gold; self.icon:SetVertexColor(col[1], col[2], col[3], 1)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("Active bar")
+        GameTooltip:AddLine("Click to choose what's on it, or drag an item onto the bar: potions, flasks, food, trinkets...", 1, 1, 1, true); GameTooltip:Show()
+      end)
+      g:SetScript("OnLeave", function(self) local col = TH().muted; self.icon:SetVertexColor(col[1], col[2], col[3], 1); GameTooltip:Hide() end)
+      g:SetScript("OnClick", function() HS.setup() end)
+      -- while an item is on the cursor the whole bar is a place to drop it
+      local d = CreateFrame("Button", nil, win); HS.catch = d
+      d.fill = d:CreateTexture(nil, "OVERLAY"); d.fill:SetAllPoints()
+      d.text = UI:Text(d, "Drop it here to put it on the bar", "small", "CENTER"); d.text:SetPoint("CENTER")
+      d:RegisterForClicks("LeftButtonUp")
+      d:SetScript("OnReceiveDrag", function() HS.drop() end)
+      d:SetScript("OnClick", function() HS.drop() end)
+      d:Hide()
+    end
+    HS.gear:SetFrameLevel(win:GetFrameLevel() + 6)
+    HS.gear:ClearAllPoints(); HS.gear:SetPoint("TOPLEFT", win, "TOPLEFT", pad + w - 15, -(y0 + (BAR_H - 20) / 2)); HS.gear:Show()
+    HS.catch:SetFrameLevel(win:GetFrameLevel() + 20)
+    HS.catch:ClearAllPoints(); HS.catch:SetPoint("TOPLEFT", win, "TOPLEFT", pad, -y0); HS.catch:SetSize(w, HS.height)
+    HS.cursor()
+    return HS.height + 8
   end
+  function HS.cursor()
+    if not HS.catch then return end
+    local kind; if GetCursorInfo then kind = GetCursorInfo() end
+    local on = kind == "item" and (HS.height or 0) > 0
+    if on then local g = TH().gold; HS.catch.fill:SetColorTexture(g[1] * 0.35, g[2] * 0.35, g[3] * 0.35, 0.92) end
+    HS.catch:SetShown(on)
+  end
+  S:On("CURSOR_CHANGED", function() HS.cursor() end)
+
+  -- the set-up window ----------------------------------------------------------
+  local setup
+  local function bagMenu(anchor)
+    local seen, items = {}, {}
+    for _, r in ipairs((scan(true))) do
+      local id = not r.empty and tonumber(r.id) or nil
+      if id and id ~= HEARTH and not seen[id] and useSpell(id) then seen[id] = true; items[#items + 1] = { id = id, name = r.name or ("Item " .. id), cl = r.classID or 99 } end
+    end
+    table.sort(items, function(a, z) if (a.cl == 0) ~= (z.cl == 0) then return a.cl == 0 end return a.name < z.name end)
+    local menu = { { text = "Usable items in your bags", title = true } }
+    for i, it in ipairs(items) do
+      if i > 24 then menu[#menu + 1] = { text = "|cff888888... drag the others onto the bar|r", title = true } break end
+      local line = { text = it.name, checked = HS.find(it.id) ~= nil, keep = true }
+      line.func = function()
+        if HS.find(it.id) then HS.remove(it.id) else HS.add(it.id) end
+        line.checked = HS.find(it.id) == nil               -- (the menu flips it: right even when the bar was full)
+      end
+      menu[#menu + 1] = line
+    end
+    if #items == 0 then menu[#menu + 1] = { text = "|cff888888Nothing you can use right now.|r", title = true } end
+    UI:Menu(anchor, menu)
+  end
+  function HS.drawSetup()
+    if not setup or not setup:IsShown() then return end
+    local l = HS.list()
+    for i = 1, MAX do
+      local row, e = setup.rows[i], l[i]
+      row:SetShown(e ~= nil)
+      if e then
+        row.id = e.id
+        local ok, icon = pcall(function() return C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(e.id) end)
+        row.icon:SetTexture(ok and icon or QMARK)
+        row.n:SetText((GII and GII(e.id)) or ("Item " .. e.id))
+        row.up:SetEnabled(i > 1); row.down:SetEnabled(i < #l)
+        row.warn:SetChecked(HS.warns(e))
+      end
+    end
+    setup.none:SetShown(#l == 0)
+    setup:SetHeight(158 + math.max(2, #l) * 26)
+  end
+  local drawQueued
+  S:On("GET_ITEM_INFO_RECEIVED", function()
+    if drawQueued or not setup or not setup:IsShown() then return end
+    drawQueued = true
+    C_Timer.After(0.3, function() drawQueued = false; HS.drawSetup() end)
+  end)
+  function HS.setup()
+    if not setup then
+      setup = UI:Window("CC_BiBActive", "Active bar", 430, 220)
+      setup:SetFrameStrata("HIGH")
+      local note = UI:Text(setup, "|cff888888Drag items onto the bar or into this window. Each character has its own bar.\nIn a fight, right-click a tile to use it (not worn trinkets).|r", "small")
+      note:SetPoint("TOPLEFT", 18, -40); note:SetPoint("RIGHT", -18, 0)
+      setup.none = UI:Text(setup, "|cff888888Nothing here yet - the bar just holds your hearthstone.|r", "small"); setup.none:SetPoint("TOPLEFT", 18, -98)
+      setup.rows = {}
+      for i = 1, MAX do
+        local row = CreateFrame("Button", nil, setup)
+        row:SetSize(394, 24); row:SetPoint("TOPLEFT", 18, -(82 + (i - 1) * 26))
+        row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(20, 20); row.icon:SetPoint("LEFT", 2, 0); row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        row.n = UI:Text(row, "", "small"); row.n:SetPoint("LEFT", 28, 0); row.n:SetWidth(158); row.n:SetWordWrap(false)
+        row.up = UI:Button(row, "^", 24, 18, function() HS.move(row.id, -1) end, "Move left"); row.up:SetPoint("LEFT", 190, 0)
+        row.down = UI:Button(row, "v", 24, 18, function() HS.move(row.id, 1) end, "Move right"); row.down:SetPoint("LEFT", 216, 0)
+        row.warn = UI:Check(row, "Buff alert", false, function(v)
+          local _, e = HS.find(row.id)
+          if e then e.warn = v; HS.changed() end
+        end, "Show OFF in red while the buff this item gives is missing.")
+        row.warn:SetPoint("LEFT", 252, 0)
+        row.x = UI:Button(row, "X", 24, 18, function() HS.remove(row.id) end, "Take it off the bar"); row.x:SetPoint("RIGHT", 0, 0)
+        row:SetScript("OnReceiveDrag", function() HS.drop() end)
+        row:SetScript("OnClick", function() HS.drop() end)
+        setup.rows[i] = row
+      end
+      setup:SetScript("OnReceiveDrag", function() HS.drop() end)
+      setup:HookScript("OnMouseUp", function() HS.drop() end)
+      local add = UI:Button(setup, "Add from your bags...", 160, 22, function(self) bagMenu(self) end, "Tick the items you want on the bar.")
+      add:SetPoint("BOTTOMLEFT", 16, 14)
+      local done = UI:Button(setup, "Done", 70, 22, function() setup:Hide() end); done:SetPoint("BOTTOMRIGHT", -16, 14)
+      setup:HookScript("OnShow", function() HS.drawSetup() end)
+    end
+    setup:Show(); setup:Raise(); HS.drawSetup()
+  end
+  -- the item menu's line (ItemRightClickMenu), like "Track in B.O.A.B.'s bank"
+  S.ItemMenuExtras = S.ItemMenuExtras or {}
+  table.insert(S.ItemMenuExtras, function(add, id)
+    id = tonumber(id)
+    if not (id and id ~= HEARTH and S.BiBIsOn and S:BiBIsOn()) then return end
+    local on = HS.find(id)
+    add({ text = on and "Take off B.O.A.B.'s active bar" or "Put on B.O.A.B.'s active bar", tip = "The bar at the top of your bags: how many you have, the cooldown, and whether its buff is up.",
+      func = function() if on then HS.remove(id) else HS.add(id) end end })
+  end)
+
   function HS.title()
     if HS.mode() ~= "title" or not HS.rec then return end
     local f = card("title", win); f.kind = "title"
@@ -1505,14 +1979,18 @@ local function layout()
   local anyNew = false
   for _, r in ipairs(list) do if r.new then anyNew = true break end end
   win.anyNew = anyNew
-  layoutDirty, paintDirty = false, false
+  layoutDirty, paintDirty, win.stale = false, false, nil
 end
 
 function S:RefreshBiB(full)
   if not win or not win:IsShown() then layoutDirty = true return end
   if HS.busy() then layoutDirty = true return end          -- a click on the hearthstone is under way
   local c = cfg()
-  if not full and (combat() or c.hold) and win.slotSig == slotSig() and repaint() then return end
+  if not full and (combat() or c.hold) and win.slotSig == slotSig() and repaint() then
+    -- up to date; the order is sorted out the next time the window opens (or after the fight)
+    layoutDirty, win.stale = false, true
+    return
+  end
   layout()
 end
 
@@ -1719,7 +2197,7 @@ local function build(hidden)
   win:HookScript("OnDragStop", function() savePos() end)
   -- opening: only rebuild when something changed while it was closed (bags, settings...)
   win:HookScript("OnShow", function()
-    if layoutDirty or not win.laidOut then layout()
+    if layoutDirty or win.stale or not win.laidOut then layout()
     else win.gold:SetText(cfg().gold and moneyText() or "") end
     win.junkBtn:SetShown(atVendor)
   end)
@@ -2094,12 +2572,15 @@ function S:ShowBiBOptions(tab)
   y = y - 6
   label(p, "Hearthstone button")
   local hearthDrop = UI:Dropdown(p, 270, {
-    { value = "bar", text = "Travel bar under the search box" }, { value = "title", text = "Small button in the title bar" },
+    { value = "bar", text = "On the active bar" }, { value = "title", text = "Small button in the title bar" },
     { value = "foot", text = "Home button at the bottom" }, { value = "tile", text = "Big tile above your items" },
     { value = "off", text = "None - a normal slot" },
   }, S.BiBHearth.mode(), function(v) cfg().hearth = v; re() end)
   hearthDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
   ctl[#ctl + 1] = function() hearthDrop:SetValue(S.BiBHearth.mode()) end
+  local barBtn = UI:Button(p, "Set up the active bar...", 170, 22, function() S.BiBHearth.setup() end,
+    "Choose what's on the bar at the top of your bags: potions, flasks, food, trinkets... with how many you have, their cooldown and their buff.")
+  barBtn:SetPoint("TOPLEFT", 136, y); y = y - 28
 
   -- Behaviour ---------------------------------------------------------
   p, y = page(5), 0
