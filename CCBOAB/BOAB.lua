@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 41) end
+if S.ModuleRev then S:ModuleRev("BiB", 42) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -617,7 +617,18 @@ do
 
   -- red lines in an item's tooltip = something about it isn't met: level, skill, class, armour type,
   -- reputation, or a recipe you know. false = fine, 1 = can't use, 2 = already known.
-  local seen = {}
+  local seen, tries, asking = {}, {}, false
+  -- a recipe that wasn't all there: paint again each second for a while (one round at a time)
+  local function again(n)
+    if n == 1 and asking then return end
+    asking = true
+    C_Timer.After(1, function()
+      if S.db and S.BiBRepaint then S.BiBRepaint() end
+      if n < 6 then again(n + 1) else asking = false end
+    end)
+  end
+  -- "Requires %s (%d)", as a pattern (some languages number them: %1$s)
+  local SKILL = "^" .. (ITEM_MIN_SKILL or "Requires %s (%d)"):gsub("%%%d%$", "%%"):gsub("[%(%)%.%+%-%*%?%[%]%^%$]", "%%%0"):gsub("%%s", ".+"):gsub("%%d", "%%d+") .. "$"
   local function red(c)
     if type(c) ~= "table" then return false end
     local r, g, bl = clean(c.r), clean(c.g), clean(c.b)
@@ -644,7 +655,32 @@ do
     if r.link and TI.GetHyperlink then ok, tip = pcall(TI.GetHyperlink, r.link) elseif r.id and TI.GetItemByID then ok, tip = pcall(TI.GetItemByID, r.id) end
     local lines = ok and type(tip) == "table" and tip.lines
     if type(lines) ~= "table" or not lines[1] then return nil end
-    local known, product
+    -- A recipe also shows the item it makes, from a line that starts a new paragraph on: what that item needs
+    -- doesn't count. This client puts it first and the recipe's own needs after its "Use: Teaches you..." - the last
+    -- Use line (rev 42; before, only the needs above the item were read, so most recipes weren't marked).
+    local known, from, use, skill, trade
+    if r.classID == 9 then
+      local word = plain(ITEM_SPELL_TRIGGER_ONUSE or "Use:")
+      for i, ln in ipairs(lines) do
+        local t = type(ln) == "table" and clean(ln.leftText)
+        if i > 1 and type(t) == "string" then
+          if t:sub(1, 1) == "\n" then from = from or i end
+          if plain(t):sub(1, #word) == word then use = i end
+          if plain(t):find(SKILL) then trade = true end
+        end
+      end
+      -- its profession line is always one of its own: when they all look like the item's, the last one is it
+      if from then
+        for i, ln in ipairs(lines) do
+          local t = type(ln) == "table" and clean(ln.leftText)
+          if i > 1 and type(t) == "string" and plain(t):find(SKILL) then
+            if i < from or use and use > from and i > use then skill = nil break end
+            skill = i
+          end
+        end
+      end
+    end
+    local function its(i) return from and i >= from and i ~= skill and not (use and use > from and i > use) end
     local secret = issecretvalue or function() return false end
     for i, ln in ipairs(lines) do
       if type(ln) == "table" then
@@ -652,16 +688,19 @@ do
           local t, tc = ln[side .. "Text"], ln[side .. "Color"]
           if secret(t) or (type(tc) == "table" and secret(tc.r)) then return nil end    -- (can't be read now: later)
           if type(t) == "string" then
-            -- a recipe goes on with the item it makes: what that one needs doesn't count
-            if i > 1 and r.classID == 9 and t:sub(1, 1) == "\n" then product = true end
-            if t == RETRIEVING_ITEM_INFO then missing = true return nil end          -- (not loaded yet: ask again)
+            if plain(t) == RETRIEVING_ITEM_INFO then missing = true return nil end          -- (not loaded yet: ask again)
             if i > 1 and (red(ln[side .. "Color"]) or t:lower():find("^|cffff20?20") or t:lower():find("^|cffff0000")) then
               t = plain(t)
-              if t == ITEM_SPELL_KNOWN then known = true elseif not product and not skip(t) then return 1 end
+              if t == ITEM_SPELL_KNOWN then known = true elseif not its(i) and not skip(t) then return 1 end
             end
           end
         end
       end
+    end
+    if r.classID == 9 and not known and not (use and trade) then           -- (not all there yet: look again for 5 seconds)
+      local k = r.link or r.id
+      tries[k] = tries[k] or GetTime()
+      if GetTime() - tries[k] < 5 then missing = true; again(1) return nil end
     end
     return known and 2 or false
   end
@@ -681,7 +720,7 @@ do
   function COL.forget()
     if queued then return end
     queued = true
-    C_Timer.After(1, function() queued = false; wipe(seen); if S.db and cfg().markBad ~= false and S.BiBRepaint then S.BiBRepaint() end end)
+    C_Timer.After(1, function() queued = false; wipe(seen); wipe(tries); if S.db and cfg().markBad ~= false and S.BiBRepaint then S.BiBRepaint() end end)
   end
   for _, e in ipairs({ "PLAYER_LEVEL_UP", "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED", "LEARNED_SPELL_IN_SKILL_LINE", "LEARNED_SPELL_IN_TAB", "PLAYER_ENTERING_WORLD" }) do
     S:On(e, function() COL.forget() end)
@@ -1273,13 +1312,21 @@ local function paint(b, r, c)
   -- quality edge (quest items gold)
   local qr, qg, qb = nil, nil, nil
   local bad = c.markBad ~= false and COL.cant(r)
-  if bad then qr, qg, qb = COL.get("bad")
-  elseif r.quest and c.questMark then qr, qg, qb = COL.get("quest")
+  -- (can't be used: only a red layer inside the border - the border keeps its own colour, user 2026-12-25)
+  if r.quest and c.questMark then qr, qg, qb = COL.get("quest")
   elseif c.quality and (r.quality or 1) >= 2 then
     qr, qg, qb = qColor(r.quality)
     if qr then qr, qg, qb = COL.mix(qr, qg, qb, COL.bright("quality")) end
   elseif c.slot == "theme" or c.slot == "custom" then qr, qg, qb = th.edge[1], th.edge[2], th.edge[3] end
-  if bad then b.bibBad:SetColorTexture(qr, qg, qb, math.min(0.8, 0.38 * COL.bright("bad"))) end
+  if bad then
+    local br, bg, bb = COL.get("bad")
+    b.bibBad:SetColorTexture(br, bg, bb, math.min(0.8, 0.38 * COL.bright("bad")))
+    local inset = qr and not b.bibBar and 1.5 or 0                  -- (the border's thickness; no border = all of it)
+    if b.bibBadIn ~= inset then
+      b.bibBadIn = inset
+      b.bibBad:ClearAllPoints(); b.bibBad:SetPoint("TOPLEFT", inset, -inset); b.bibBad:SetPoint("BOTTOMRIGHT", -inset, inset)
+    end
+  end
   b.bibBad:SetShown(bad)
   if b.bibBar then setEdge(b) else setEdge(b, qr, qg, qb, 1) end     -- (tiles on the active bar have their own)
   b.bibLvl:SetText((c.ilvl and (r.classID == 2 or r.classID == 4) and r.equipLoc and r.equipLoc ~= "" and (r.ilvl or 0) > 1) and r.ilvl or "")
@@ -4308,7 +4355,7 @@ local function bankButton(i)
   b = CreateFrame("Button", nil, bankWin.child)
   b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   b.bg = b:CreateTexture(nil, "BACKGROUND"); b.bg:SetAllPoints()
-  b.icon = b:CreateTexture(nil, "ARTWORK"); b.icon:SetPoint("TOPLEFT", 1, 1); b.icon:SetPoint("BOTTOMRIGHT", -1, -1)
+  b.icon = b:CreateTexture(nil, "ARTWORK"); b.icon:SetPoint("TOPLEFT", 1, -1); b.icon:SetPoint("BOTTOMRIGHT", -1, 1)
   b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
   b.edge = {}
   for k, pts in pairs({ t = { "TOPLEFT", "TOPRIGHT" }, bo = { "BOTTOMLEFT", "BOTTOMRIGHT" }, l = { "TOPLEFT", "BOTTOMLEFT" }, r = { "TOPRIGHT", "BOTTOMRIGHT" } }) do
@@ -5050,10 +5097,11 @@ function S:RefreshBiBBank()
         local qr, qg, qb = th.edge[1], th.edge[2], th.edge[3]
         -- (not in another character's bank: whether you can use it says nothing about them)
         local bad = c.markBad ~= false and (who == charKey() or who == "account" or isGuildView()) and COL.cant(r)
-        if bad then
-          qr, qg, qb = COL.get("bad")
-          b.bad:SetColorTexture(qr, qg, qb, math.min(0.8, 0.38 * COL.bright("bad")))
-        elseif r.quest and c.questMark then qr, qg, qb = COL.get("quest")
+        if bad then                          -- (a red layer inside the border, like the bags)
+          local br, bg, bb = COL.get("bad")
+          b.bad:SetColorTexture(br, bg, bb, math.min(0.8, 0.38 * COL.bright("bad")))
+        end
+        if r.quest and c.questMark then qr, qg, qb = COL.get("quest")
         elseif c.quality and (r.quality or 1) >= 2 then
           qr, qg, qb = qColor(r.quality)
           if qr then qr, qg, qb = COL.mix(qr, qg, qb, COL.bright("quality")) end
