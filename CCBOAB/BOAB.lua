@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 42) end
+if S.ModuleRev then S:ModuleRev("BiB", 43) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -528,9 +528,10 @@ do
     if type(t) == "table" and tonumber(t[1]) and tonumber(t[2]) and tonumber(t[3]) then return t end
     return USUAL[k] or (k == "border" and TH().edge) or TH().gold
   end
+  local STRONG = { bad = 0.8 }               -- how strong a colour is until you move its slider (the others: 100%)
   function COL.bright(k)
     local t = cfg().bright
-    return math.max(0.1, math.min(2, type(t) == "table" and tonumber(t[k]) or 1))
+    return math.max(0.1, math.min(2, type(t) == "table" and tonumber(t[k]) or STRONG[k] or 1))
   end
   function COL.mix(r, g, bl, n)              -- under 100% darker, over it towards white
     if n <= 1 then return r * n, g * n, bl * n end
