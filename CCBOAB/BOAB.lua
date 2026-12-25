@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 40) end
+if S.ModuleRev then S:ModuleRev("BiB", 41) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -34,6 +34,7 @@ local DEF = {
   bg = "theme", bgColor = { 0.06, 0.06, 0.07 }, bgAlpha = 0.94, edgeColor = { 0.32, 0.32, 0.36 }, edgeTheme = true,
   slot = "theme", slotColor = { 0.13, 0.13, 0.15 }, slotAlpha = 0.9, round = 0,
   -- sorting
+  sortButton = false,                -- a button by the search box: sorted view / your own order (rev 41)
   noSort = false,                    -- sorting off: every slot where it is in your bags (rev 38)
   sort = "type", desc = false, group = true, flow = true, headers = true, split = false,
   empty = "one", reagentSplit = true, reagentColor = { 0.25, 0.75, 0.45 }, newFirst = true, junkLast = true, cats = {},
@@ -2941,7 +2942,7 @@ local function layout()
     y = y + h + inset
   end
   -- frame around it
-  local top = HEAD + 6 + (c.search and SEARCH_H or 0) + (c.bagBar and BAGBAR_H or 0)
+  local top = HEAD + 6 + ((c.search or c.sortButton) and SEARCH_H or 0) + (c.bagBar and BAGBAR_H or 0)
   top = top + HS.bar(top, fullW)
   HS.title()
   local foot = FOOT + HS.foot()
@@ -2963,6 +2964,8 @@ local function layout()
   win.scrollMax = math.max(0, y - bodyH)
   win.scroll:SetVerticalScroll(math.min(win.scroll:GetVerticalScroll() or 0, win.scrollMax))
   win.search:SetShown(c.search)
+  S.BiBSortButton(win, cfg().noSort, function() cfg().noSort = not cfg().noSort; S.BiBOrderChanged() end)
+  if c.sortButton and fullW + c.pad * 2 < 180 then win.search:Hide() end      -- (no room for both)
   win.freeText:SetText(c.free and (free .. " / " .. total .. " free") or "")
   win.gold:SetText(c.gold and moneyText() or "")
   win:SetScale(c.scale)
@@ -3030,7 +3033,7 @@ function refreshBagBar()
   win.bagBar:SetShown(c.bagBar)
   if not c.bagBar then return end
   win.bagBar:ClearAllPoints()
-  win.bagBar:SetPoint("TOPLEFT", c.pad, -(HEAD + 6 + (c.search and SEARCH_H or 0)))
+  win.bagBar:SetPoint("TOPLEFT", c.pad, -(HEAD + 6 + ((c.search or c.sortButton) and SEARCH_H or 0)))
   local th = TH()
   for i, bag in ipairs(bagList()) do
     local b = bagBtns[i]
@@ -3123,13 +3126,38 @@ local function restorePos()
   end
 end
 
+-- The sort button by the search box (rev 41, user 2026-12-25): one click between the sorted view and your own
+-- order. It only changes what the window shows; nothing is moved in your bags or bank.
+function S.BiBSortButton(w, off, flip)
+  local on = cfg().sortButton and true or false
+  local b = w.quickSort
+  if on and not b then
+    b = UI:Button(w, "Sort", 74, 20, function() if w.quickFlip then w.quickFlip() end end,
+      "Switch between the sorted view and your own order. Nothing is moved in your bags or bank - in your own order you arrange items yourself by dragging them.")
+    b:SetPoint("TOPRIGHT", -10, -(HEAD + 6))
+    w.quickSort = b
+  end
+  w.quickFlip = flip
+  if b then b:SetShown(on); if on then b:SetText(off and "Sort" or "My order") end end
+  if w.search and w.quickOn ~= on then
+    w.quickOn = on
+    w.search:ClearAllPoints()
+    w.search:SetPoint("TOPLEFT", 10, -(HEAD + 6)); w.search:SetPoint("RIGHT", on and -90 or -10, 0)
+  end
+end
+function S.BiBSortButtonRow()
+  local c = cfg()
+  return { text = "Show a sort button", checked = c.sortButton, tip = "A button by the search box, in your bags and your bank: click it for the sorted view, click again for your own order. It never moves your items.",
+    func = function() c.sortButton = not c.sortButton; S.BiBOrderChanged() end }
+end
+
 local function sortMenu(self)
   local c = cfg()
   local off = c.noSort and true or false
   -- (a row that turns sorting back on closes the menu: the other rows change with it)
   local function on() if off then c.noSort = false; S.BiBOrderChanged() end end
-  local items = { { text = "Sort my items", checked = not off, tip = "Off: everything stays in the slot it has in your bags, free slots too - no sections, nothing moved to the end. Your sorting is kept for when you turn it back on.",
-    func = function() c.noSort = not off; S.BiBOrderChanged() end }, { text = "Sort by", title = true } }
+  local items = { { text = "Sort my items", checked = not off, tip = "Off: arrange your items yourself by dragging them. Everything stays in the slot it has in your bags, free slots too - no sections, nothing moved to the end. Your sorting is kept for when you turn it back on.",
+    func = function() c.noSort = not off; S.BiBOrderChanged() end }, S.BiBSortButtonRow(), { text = "Sort by", title = true } }
   for _, s in ipairs(SORTS) do
     items[#items + 1] = { text = s.text, tip = s.tip, checked = not off and c.sort == s.value, keep = not off,
       func = function() c.sort = s.value; on(); S:RefreshBiB(true) end }
@@ -3486,8 +3514,11 @@ function S:ShowBiBOptions(tab)
   p, y = page(2), 0
   local dims = {}                          -- what does nothing while sorting is off
   local onBox = UI:Check(p, "Sort my items", not cfg().noSort, function(v) cfg().noSort = not v; S.BiBOrderChanged(); opts.refresh() end,
-    "Off: everything stays in the slot it has in your bags, free slots too - no sections, nothing moved to the end. Free slots shown as one with a count all show. Your sorting is kept for when you turn it back on. The bank has its own switch: the sort button in its window.")
-  onBox:SetPoint("TOPLEFT", 0, y); y = y - 26
+    "Off: arrange your items yourself by dragging them. Everything stays in the slot it has in your bags, free slots too - no sections, nothing moved to the end. Free slots shown as one with a count all show. Your sorting is kept for when you turn it back on. The bank has its own switch: the sort button in its window.")
+  onBox:SetPoint("TOPLEFT", 0, y); y = y - 24
+  local qBox = UI:Check(p, "Show a sort button by the search box", cfg().sortButton, function(v) cfg().sortButton = v; S.BiBOrderChanged() end, S.BiBSortButtonRow().tip)
+  qBox:SetPoint("TOPLEFT", 0, y); y = y - 26
+  ctl[#ctl + 1] = function() qBox:SetChecked(cfg().sortButton and true or false) end
   label(p, "Sort by")
   local typeBtn
   local sortDrop = UI:Dropdown(p, 200, SORTS, cfg().sort, function(v) cfg().sort = v; cfg().noSort = false; re(); opts.refresh() end)
@@ -4948,6 +4979,10 @@ function S:RefreshBiBBank()
   local winW = W or (fullW + c.pad * 2 + 6)
   -- tabs wrap onto more rows when they don't fit across the window
   local bagRow = S.BiBBankBagRow(live, winW)
+  S.BiBSortButton(bankWin, v.noSort, function()
+    if live and combat() then S:Print("The bank can be sorted after the fight.") return end
+    v.noSort = not v.noSort; S:RefreshBiBBank()
+  end)
   if bankWin.bagsBtn then bankWin.bagsBtn:SetAlpha(live and 1 or 0.4) end      -- (only at a banker, in your own bank)
   local tabRows, tx = 0, 10
   for _, b in ipairs(tabBtns) do
@@ -5270,8 +5305,8 @@ local function bankSortMenu(anchor)
   local v = bcfg()
   local c = cfg()
   local off = v.noSort and true or false
-  local items = { { text = "Sort the bank", checked = not off, tip = "Off: everything stays in the slot it has in the bank, free slots too. Your boxes and tabs stay. Your bags have their own switch.",
-    func = function() v.noSort = not off; S:RefreshBiBBank() end }, { text = "Sort the bank by", title = true } }
+  local items = { { text = "Sort the bank", checked = not off, tip = "Off: arrange your bank yourself by dragging items. Everything stays in the slot it has in the bank, free slots too. Your boxes and tabs stay. Your bags have their own switch.",
+    func = function() v.noSort = not off; S:RefreshBiBBank() end }, S.BiBSortButtonRow(), { text = "Sort the bank by", title = true } }
   for _, s in ipairs(SORTS) do
     items[#items + 1] = { text = s.text, tip = s.tip, checked = not off and v.sort == s.value, func = function() v.sort, v.noSort = s.value, false; S:RefreshBiBBank() end }
   end
