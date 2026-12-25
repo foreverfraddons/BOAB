@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 36) end
+if S.ModuleRev then S:ModuleRev("BiB", 37) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -50,6 +50,9 @@ local DEF = {
   headerFade = false,                -- section names only while the mouse is over their section
   barFloat = false, barFloatLock = false, barFloatSize = 1, barFloatRow = 12,     -- the active bar on the screen (rev 35)
   barFloatRows = 0,                  -- rows on the screen (0 = by tiles in a row)
+  barBorder = 1, barBorderBuff = true,   -- its tiles' border in pixels (0 = none), coloured by the buff (rev 37)
+  barAlertText = "all",              -- the buff's text: all (times, ON / OFF) / times / none
+  barGlowStyle = "outer", barGlowWidth = 6, newGlowStyle = "full",     -- glows: outer / inner / both / full (over the icon)
   barRound = 0, barGap = 4,          -- the active bar's roundness and the space between its tiles (rev 36)
   barAlert = true, barAlertWhen = "always", barAlertGlow = "low", barAlertLow = 5, barAlertSound = "none",
   markBad = true, markKnown = true,  -- items you can't use / recipes you already know in red
@@ -520,7 +523,7 @@ do
   function COL.base(k)                       -- the colour as picked (new items: the theme's until you pick one)
     local t = cfg().colors; t = type(t) == "table" and t[k]
     if type(t) == "table" and tonumber(t[1]) and tonumber(t[2]) and tonumber(t[3]) then return t end
-    return USUAL[k] or TH().gold
+    return USUAL[k] or (k == "border" and TH().edge) or TH().gold
   end
   function COL.bright(k)
     local t = cfg().bright
@@ -537,6 +540,66 @@ do
     c.colors = type(c.colors) == "table" and c.colors or {}; c.bright = type(c.bright) == "table" and c.bright or {}
     if t then c.colors[k] = { t[1], t[2], t[3] } end
     if n then c.bright[k] = n end
+  end
+  -- A glow in the shape of the icon: rings (Media\UI\rring, one per roundness) next to each other that get
+  -- fainter away from the edge - outside it, inside it or both - or the soft light over the whole icon.
+  -- Works like a texture for the code that shows and pulses it.
+  function COL.glowSet(owner)
+    local g = { rings = {}, on = false, n = 0 }
+    local function tex()
+      local t = owner:CreateTexture(nil, "OVERLAY", nil, 5)
+      t:SetBlendMode("ADD"); t:Hide()
+      pcall(function() t:SetSnapToPixelGrid(false); t:SetTexelSnappingBias(0) end)
+      return t
+    end
+    local function each(fn) if g.whole then if g.full then fn(g.full, 1) end else for i = 1, g.n do fn(g.rings[i], g.rings[i].part) end end end
+    -- size = the tile's; inset = where its icon starts (the inner glow begins inside the border)
+    function g:Look(kind, width, lvl, size, inset)
+      kind = (kind == "outer" or kind == "inner" or kind == "both") and kind or "full"
+      width = math.max(2, math.min(14, tonumber(width) or 6)); lvl = tonumber(lvl) or 0
+      size, inset = math.max(12, tonumber(size) or 38), tonumber(inset) or 0
+      local k = kind .. width .. "/" .. lvl .. "/" .. size .. "/" .. inset
+      if self.k == k then return end
+      each(function(t) t:Hide() end)
+      self.k, self.whole, self.n = k, kind == "full", 0
+      if self.whole then
+        if not self.full then
+          self.full = tex(); self.full:SetTexture(UI.ART.glow)
+          self.full:SetPoint("TOPLEFT", -6, 6); self.full:SetPoint("BOTTOMRIGHT", 6, -6)
+        end
+      else
+        -- each ring half a ring's width from the last one: every spot is lit twice, so no stripes
+        local function add(off, part)
+          self.n = self.n + 1
+          local t = self.rings[self.n] or tex(); self.rings[self.n] = t
+          t:SetTexture(own.MEDIA .. "UI\\rring" .. lvl)
+          t:ClearAllPoints(); t:SetPoint("TOPLEFT", -off, off); t:SetPoint("BOTTOMRIGHT", off, -off)
+          t.part = part
+        end
+        local function thick(off) return math.max(0.8, (size + 2 * off) * 6.5 / 128) / 2 end
+        if kind ~= "inner" then
+          local d = thick(0)
+          while d < width do add(d, 0.55 * (1 - d / width) ^ 1.4); d = d + thick(d) end
+        end
+        if kind ~= "outer" then
+          local d = 0
+          while d < width and inset + d < size * 0.45 do
+            add(-inset - d, (d == 0 and 0.88 or 0.55) * (1 - d / width) ^ 1.4); d = d + thick(-inset - d)
+          end
+        end
+      end
+      self:Color(self.r or 1, self.gr or 1, self.b or 1, self.a or 1)
+      self:SetShown(self.on)
+    end
+    function g:Color(r, gr, bl, a)
+      self.r, self.gr, self.b, self.a = r, gr, bl, a
+      each(function(t, part) local m = math.min(1, a * part); t:SetVertexColor(r * m, gr * m, bl * m) end)   -- (added light: dimmer = fainter; SetAlpha only pulses)
+    end
+    function g:SetShown(v) self.on = v and true or false; each(function(t) t:SetShown(self.on) end) end
+    function g:Hide() self:SetShown(false) end
+    function g:IsShown() return self.on end
+    function g:SetAlpha(a) each(function(t) t:SetAlpha(a) end) end
+    return g
   end
   -- the colour window: the Messenger's when it's there, else the game's
   function COL.pick(t, done)
@@ -1077,8 +1140,7 @@ local function makeButton(bag, slot, parent)
   b.bibCoin:SetSize(13, 13); b.bibCoin:SetPoint("TOPLEFT", 1, -1)
   b.bibBang = b:CreateTexture(nil, "OVERLAY", nil, 7); b.bibBang:SetTexture("Interface\\GossipFrame\\AvailableQuestIcon")
   b.bibBang:SetSize(14, 14); b.bibBang:SetPoint("TOPRIGHT", 0, 0)
-  b.bibGlow = b:CreateTexture(nil, "OVERLAY", nil, 5); b.bibGlow:SetTexture(UI.ART.glow); b.bibGlow:SetBlendMode("ADD")
-  b.bibGlow:SetPoint("TOPLEFT", -6, 6); b.bibGlow:SetPoint("BOTTOMRIGHT", 6, -6)
+  b.bibGlow = COL.glowSet(b)
   b.bibDim = b:CreateTexture(nil, "OVERLAY", nil, 7); b.bibDim:SetAllPoints(); b.bibDim:SetColorTexture(0, 0, 0, 0.7); b.bibDim:Hide()
   b.bibBad = b:CreateTexture(nil, "OVERLAY", nil, 4); b.bibBad:SetAllPoints(); b.bibBad:Hide()       -- can't be used (rev 36)
   -- hovering a new item makes it old (like the game's bags)
@@ -1147,7 +1209,7 @@ local function slotLook(b, c)
   local th = TH()
   local nt = b.GetNormalTexture and b:GetNormalTexture()
   if type(nt) ~= "table" or type(nt.SetAlpha) ~= "function" then nt = nil end
-  if c.slot == "blizzard" then
+  if c.slot == "blizzard" and not b.bibBar then
     b.bibBg:SetTexture("Interface\\Buttons\\UI-EmptySlot-Disabled"); b.bibBg:SetTexCoord(0.14, 0.86, 0.14, 0.86); b.bibBg:SetVertexColor(1, 1, 1, 1); b.bibBg:Show()
     if nt then nt:SetAlpha(1); local s = c.size * 64 / 37; nt:ClearAllPoints(); nt:SetPoint("CENTER"); nt:SetSize(s, s) end
   else
@@ -1181,9 +1243,10 @@ local function paint(b, r, c)
   end
   b.bibHas = true
   local ef = euiFont() or ""
-  if b.bibFontK ~= ef then
-    b.bibFontK = ef
-    local z = ef ~= "" and 0.08 or 0
+  local ek = b.bibBar and ef .. "#" or ef
+  if b.bibFontK ~= ek then
+    b.bibFontK = ek
+    local z = (ef ~= "" or b.bibBar) and 0.08 or 0      -- (on the active bar always without the frame drawn in the icon)
     pcall(b.bibIcon.SetTexCoord, b.bibIcon, z, 1 - z, z, 1 - z)
     pcall(b.bibLvl.SetFont, b.bibLvl, ef ~= "" and ef or "Fonts\\FRIZQT__.TTF", 10, "OUTLINE")
     if ef ~= "" then pcall(b.bibCount.SetFont, b.bibCount, ef, 11, "OUTLINE")
@@ -1205,15 +1268,16 @@ local function paint(b, r, c)
   elseif c.slot == "theme" or c.slot == "custom" then qr, qg, qb = th.edge[1], th.edge[2], th.edge[3] end
   if bad then b.bibBad:SetColorTexture(qr, qg, qb, math.min(0.8, 0.38 * COL.bright("bad"))) end
   b.bibBad:SetShown(bad)
-  setEdge(b, qr, qg, qb, 1)
+  if b.bibBar then setEdge(b) else setEdge(b, qr, qg, qb, 1) end     -- (tiles on the active bar have their own)
   b.bibLvl:SetText((c.ilvl and (r.classID == 2 or r.classID == 4) and r.equipLoc and r.equipLoc ~= "" and (r.ilvl or 0) > 1) and r.ilvl or "")
   if c.quality and r.quality then local rr, gg, bb = qColor(r.quality); if rr then b.bibLvl:SetTextColor(rr, gg, bb) end end
   b.bibCoin:SetShown(c.junk and r.quality == 0 and not r.noValue and true or false)
   b.bibBang:SetShown(c.questMark and r.questStart and true or false)
   if b.bibQuest then b.bibQuest:Hide() end
+  if c.newGlow and r.new then b.bibGlow:Look(c.newGlowStyle, 6, b.bibRound, b.bibBar and 38 - 2 * S.BiBHearth.px() or c.size) end
   b.bibGlow:SetShown(c.newGlow and r.new and true or false)
   local gl = COL.base("new")
-  b.bibGlow:SetVertexColor(gl[1], gl[2], gl[3], math.min(1, 0.6 * math.max(1, COL.bright("new"))))
+  b.bibGlow:Color(gl[1], gl[2], gl[3], math.min(1, 0.6 * math.max(1, COL.bright("new"))))
   -- cooldown
   if b.bibCool and c.cool then
     local ok, st, du, en = pcall(function()
@@ -1404,6 +1468,7 @@ do
   local function colours()                  -- your colours (Options > Colours); the tables stay the same ones
     for k, t in pairs({ up = READY, cd = WAIT, off = OFF, low = LOW }) do t[1], t[2], t[3] = COL.get(k) end
   end
+  function HS.px() return math.max(0, math.min(6, math.floor(tonumber(cfg().barBorder) or 1))) end
   function HS.gap() return math.max(0, math.min(20, math.floor(tonumber(cfg().barGap) or 4))) end
   -- buff alerts: on at all, and here?
   function HS.alerts()
@@ -1433,6 +1498,7 @@ do
   local function tileSize(inner)
     local m = HS.timers()
     if m == "wide" and inner < 102 then m = "strip" end
+    if m == "strip" and cfg().barAlertText == "none" then m = "one" end      -- (nothing to write on the strip)
     style = m
     if m == "wide" then return 102, BAR_H elseif m == "strip" then return BAR_H, BAR_H + 14 end
     return BAR_H, BAR_H
@@ -1768,7 +1834,7 @@ do
       f.holders = {}
       f.name = UI:Text(f, "", "normal"); f.home = UI:Text(f, "", "small"); f.state = UI:Text(f, "", "small", "RIGHT")
       for _, t in ipairs({ f.name, f.home, f.state }) do t:SetWordWrap(false) end
-      UI:Skin(f, function(self, th) local a = self.bare and 0 or 1; UI.Flat(self, th.panel2, a, th.edge, a) end)
+      UI:Skin(f, function(self, th) local a = self.bare and 0 or 1; UI.Flat(self, th.panel2, a, th.edge, self.thin and 0 or a) end)
       store[key] = f
     end
     f:SetFrameLevel(parent:GetFrameLevel() + 4)
@@ -1839,12 +1905,12 @@ do
     f.kind = "item"
     if not f.top then
       f.name:Hide(); f.home:Hide(); f.state:Hide()
-      f.icon = f:CreateTexture(nil, "ARTWORK"); f.icon:SetPoint("TOPLEFT", 2, -2); f.icon:SetSize(BAR_H - 4, BAR_H - 4)
+      f.icon = f:CreateTexture(nil, "ARTWORK"); 
       f.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
       -- texts and the coloured edge sit above the slot button
       f.top = CreateFrame("Frame", nil, f); f.top:SetPoint("TOPLEFT"); f.top:SetSize(BAR_H, BAR_H)
       edgeLines(f.top)
-      f.strip = f:CreateTexture(nil, "ARTWORK"); f.strip:SetPoint("TOPLEFT", 1, -BAR_H); f.strip:SetPoint("BOTTOMRIGHT", -1, 1)
+      f.strip = f:CreateTexture(nil, "ARTWORK"); f.strip:SetPoint("TOPLEFT", 0, -BAR_H); f.strip:SetPoint("BOTTOMRIGHT", 0, 0)
       f.time = f.top:CreateFontString(nil, "OVERLAY", nil, 7)
       f.cd = f.top:CreateFontString(nil, "OVERLAY", nil, 7)
       f.what = f.top:CreateFontString(nil, "OVERLAY", nil, 7)       -- "wide": the words in front of the times
@@ -1854,10 +1920,10 @@ do
       if okc and cool then f.cool = cool; cool:ClearAllPoints(); cool:SetAllPoints(f.icon); cool:Hide(); numbers(cool, false) end
       f.n = f.top:CreateFontString(nil, "OVERLAY", nil, 7); f.n:SetPoint("BOTTOMRIGHT", -3, 3)
       -- the glow of a buff alert (pulses by itself while it's shown)
-      f.glow = f.top:CreateTexture(nil, "OVERLAY", nil, 5); f.glow:SetTexture(UI.ART.glow); f.glow:SetBlendMode("ADD")
-      f.glow:SetPoint("TOPLEFT", -6, 6); f.glow:SetPoint("BOTTOMRIGHT", 6, -6); f.glow:Hide()
+      f.light = CreateFrame("Frame", nil, f); f.light:SetAllPoints(f.top); f.light:Hide()
+      f.glow = COL.glowSet(f.light); f.glow:SetShown(true)
       pcall(function()
-        local ag = f.glow:CreateAnimationGroup()
+        local ag = f.light:CreateAnimationGroup()
         local a = ag:CreateAnimation("Alpha")
         a:SetFromAlpha(0.25); a:SetToAlpha(1); a:SetDuration(0.7); ag:SetLooping("BOUNCE")
         f.pulse = ag
@@ -1900,18 +1966,48 @@ do
         pcall(fs.SetFont, fs, font, size, "OUTLINE")
       end
     end
-    -- roundness: the icon and the shade by a mask, the edge by a ring; the square card behind goes
+    -- roundness: the icon and the shade by a mask, the border by rings; only the wide style has a card behind it
     local lvl = math.max(0, math.min(5, math.floor(tonumber(cfg().barRound) or 0)))
-    applyRound(f, lvl); applyRound(f.top, lvl)
+    applyRound(f, lvl)
+    f.lvl = lvl
+    local px = HS.px()
+    f.icon:ClearAllPoints(); f.icon:SetPoint("TOPLEFT", px, -px); f.icon:SetSize(BAR_H - 2 * px, BAR_H - 2 * px)
+    f.glow:Look(cfg().barGlowStyle or "outer", cfg().barGlowWidth, lvl, BAR_H, px)
     if f.bibMask and not f.maskAt then f.maskAt = true; f.bibMask:ClearAllPoints(); f.bibMask:SetAllPoints(f.icon) end
-    local bare = lvl > 0 and m ~= "wide"
-    if f.bare ~= bare then
-      f.bare = bare
+    local bare, thin = m ~= "wide", px == 0
+    if f.bare ~= bare or f.thin ~= thin then
+      f.bare, f.thin = bare, thin
       local th, a = UI:Theme(), bare and 0 or 1
-      UI.Flat(f, th.panel2, a, th.edge, a)
+      UI.Flat(f, th.panel2, a, th.edge, thin and 0 or a)
     end
-    f.top:SetFrameLevel(f:GetFrameLevel() + 6)
+    f.light:SetFrameLevel(f:GetFrameLevel() + 5); f.top:SetFrameLevel(f:GetFrameLevel() + 6)
     return f
+  end
+  -- a tile's border: as many pixels as you want, square by lines, rounded by rings (each about 2 px)
+  function HS.edge(f, r, g, bl, a)
+    local px, lvl = HS.px(), f.lvl or 0
+    local k = px .. "/" .. lvl
+    f.ring = f.ring or {}
+    if f.edgeK ~= k then
+      f.edgeK = k
+      local e = f.top.edge
+      if px > 0 then e[1]:SetHeight(px); e[2]:SetHeight(px); e[3]:SetWidth(px); e[4]:SetWidth(px) end
+      for i = 1, 4 do e[i]:SetShown(px > 0 and lvl == 0) end
+      local n = (px == 0 or lvl == 0) and 0 or math.max(1, math.floor(px / 1.8 + 0.5))
+      for i = 1, math.max(n, #f.ring) do
+        local t = f.ring[i]
+        if not t then t = f.top:CreateTexture(nil, "OVERLAY", nil, 6); f.ring[i] = t end
+        t:SetShown(i <= n)
+        if i <= n then
+          local off = n > 1 and (i - 1) * (px - 1.8) / (n - 1) or 0
+          t:SetTexture(own.MEDIA .. "UI\\rring" .. lvl)
+          t:ClearAllPoints(); t:SetPoint("TOPLEFT", off, -off); t:SetPoint("BOTTOMRIGHT", -off, off)
+        end
+      end
+    end
+    if px == 0 then return end
+    if lvl == 0 then for i = 1, 4 do f.top.edge[i]:SetColorTexture(r, g, bl, a or 1) end
+    else for _, t in ipairs(f.ring) do t:SetVertexColor(r, g, bl, a or 1) end end
   end
   local function put(fs, text, col)
     fs:SetText(text or "")
@@ -1928,12 +2024,13 @@ do
     local low = up and secs and secs < (tonumber(c.barAlertLow) or 5) * 60 or false
     local col = up and (low and LOW or READY) or t.missing and OFF or nil
     local lit = warn and (c.barAlertGlow == "low" and (low or t.missing) or c.barAlertGlow == "missing" and t.missing) or false
-    if lit then f.glow:SetVertexColor(col[1], col[2], col[3], math.min(1, 0.7 * COL.bright("alert"))) end
-    if f.lit ~= lit then f.lit = lit; f.glow:SetShown(lit); if f.pulse and not lit then f.pulse:Stop() end end
+    if lit then f.glow:Color(col[1], col[2], col[3], math.min(1, (f.glow.whole and 0.7 or 1) * COL.bright("alert"))) end
+    if f.lit ~= lit then f.lit = lit; f.light:SetShown(lit); if f.pulse and not lit then f.pulse:Stop() end end
     if lit and f.pulse and not f.pulse:IsPlaying() then f.pulse:Play() end          -- (hiding a tile stops it)
-    local btext = up and (secs and short(secs) or "ON") or t.missing and "OFF" or nil
-    if col then setEdge(f.top, col[1], col[2], col[3], t.missing and 1 or 0.9)
-    else local th = TH(); setEdge(f.top, th.edge[1], th.edge[2], th.edge[3], 0) end
+    local words = c.barAlertText ~= "times" and c.barAlertText ~= "none"
+    local btext = up and (secs and c.barAlertText ~= "none" and short(secs) or not secs and words and "ON") or t.missing and words and "OFF" or nil
+    local tint = c.barBorderBuff ~= false
+    if col and tint then HS.edge(f, col[1], col[2], col[3], 1) else HS.edge(f, COL.get("border")) end
     -- how many: every stack together (worn trinkets and other single things: no number)
     local cl = class(t.id)
     local none = t.total == 0 and not t.worn
@@ -1954,10 +2051,11 @@ do
       local function line(w, x, c)
         if not w1 then w1, t1, c1 = w, x, c elseif not w2 then w2, t2, c2 = w, x, c end
       end
-      if btext then line("Buff", btext, col) end
+      if btext then line("Buff", btext, col) elseif col and c.barAlertText == "times" then line("Buff", "", col) end
       if none then line("None left", "", OFF) end
       if cd then line("CD", clock(cd), WAIT) end
-      if not w1 then line("Ready", "", READY) end
+      if not w1 and t.missing then w1, t1 = "", ""                  -- (a missing buff with its text off)
+      elseif not w1 then line("Ready", "", READY) end
       local lines = w2 and 2 or 1
       if f.lines ~= lines then
         f.lines = lines
@@ -1975,7 +2073,7 @@ do
       if btext and up and (secs or not cd) then put(f.time, btext, col); put(f.cd, "")
       elseif cd then
         put(f.time, ""); put(f.cd, clock(cd), WAIT)
-        if not col then setEdge(f.top, WAIT[1], WAIT[2], WAIT[3], 0.9) end
+        if not col and tint then HS.edge(f, WAIT[1], WAIT[2], WAIT[3], 1) end
       else put(f.time, btext, col); put(f.cd, "") end
       return
     end
@@ -2037,12 +2135,12 @@ do
       f.slotBtn = nil
       if t.r then
         t.r.tile = t
-        f.slotBtn = slotIn(f, t.r, BAR_H - 4, 2, 2, tw, tall)
+        f.slotBtn = slotIn(f, t.r, BAR_H - 2 * HS.px(), HS.px(), HS.px(), tw, tall)
       elseif t.worn then want[#want + 1] = { card = f, rec = { id = t.id, tile = t } } end
       f.icon:SetShown(not f.slotBtn)
       if not f.slotBtn then
         local ok, icon = pcall(function() return C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(t.id) end)
-        f.icon:SetTexture(ok and icon or QMARK); f.icon:SetDesaturated(not t.worn); f.icon:SetAlpha(t.worn and 1 or 0.55)
+        f.icon:SetTexture(ok and icon or QMARK); f.icon:SetDesaturated(not t.worn); local v = t.worn and 1 or 0.5; f.icon:SetVertexColor(v, v, v)
       end
     end
     HS.height = bottom - gap
@@ -2106,7 +2204,7 @@ do
     if #items == 0 then menu[#menu + 1] = { text = "|cff888888Nothing you can use right now.|r", title = true } end
     UI:Menu(anchor, menu)
   end
-  local setupTab, setupH = 1, { 0, 390, 356 }
+  local setupTab, setupH = 1, { 0, 448, 444 }
   function HS.drawSetup()
     if not setup or not setup:IsShown() then return end
     local l, c = HS.list(), cfg()
@@ -2138,6 +2236,9 @@ do
   local ROUND = { [0] = "Square", "Slight", "Soft", "Round", "Rounder", "Circle" }
   local WHEN = { { value = "always", text = "Everywhere" }, { value = "notrest", text = "Not in inns and cities" }, { value = "group", text = "Only in a group" }, { value = "instance", text = "Only in dungeons and raids" } }
   local GLOWS = { { value = "low", text = "When it's missing or running out" }, { value = "missing", text = "Only when it's missing" }, { value = "off", text = "No glow" } }
+  local TEXTS = { { value = "all", text = "Times, ON and OFF" }, { value = "times", text = "Times only, no ON or OFF" }, { value = "none", text = "No buff text" } }
+  local STYLES = { { value = "outer", text = "Outer - around the icon" }, { value = "inner", text = "Inner - inside its edge" }, { value = "both", text = "Both" }, { value = "full", text = "Over the whole icon" } }
+  HS.glowStyles = STYLES
   local SOUNDS = { { value = "none", text = "No sound" }, { value = "MAP_PING", text = "Ping" }, { value = "READY_CHECK", text = "Ready check" }, { value = "RAID_WARNING", text = "Raid warning" }, { value = "ALARM_CLOCK_WARNING_3", text = "Alarm clock" } }
   function HS.sound(k)
     k = k or cfg().barAlertSound
@@ -2209,6 +2310,8 @@ do
         function() return HS.timers() end, function(c, v) c.barTimers = v end)
       slide("Roundness", 0, 5, 1, function(c) return tonumber(c.barRound) or 0 end, function(c, v) c.barRound = v end, function(v) return ROUND[math.floor(v + 0.5)] or "" end)
       slide("Space between", 0, 20, 1, function() return HS.gap() end, function(c, v) c.barGap = v end, function(v) return math.floor(v + 0.5) .. " px" end)
+      slide("Border", 0, 6, 1, function() return HS.px() end, function(c, v) c.barBorder = v end, function(v) v = math.floor(v + 0.5); return v == 0 and "none" or v .. " px" end)
+      tick("Border shows the buff and cooldown", "barBorderBuff", "The border takes the colour of the buff (running, running out, missing) or the cooldown. Off: always the border's own colour (Border colour, below).")
       y = y - 8
       tick("Show it on the screen too", "barFloat", "It stays there with your bags closed, and works in a fight. Move it by the grip at its left end or in EllesmereUI's Unlock Mode, and drag its corner to resize it.")
       tick("Lock it in place", "barFloatLock", "Hides the grips you move and resize it by.")
@@ -2216,12 +2319,16 @@ do
       slide("Rows", 1, MAX + 1, 1, function(c) local n = tonumber(c.barFloatRows) or 0; if n > 0 then return n end local _, rows = HS.grid(); return rows end, function(c, v) c.barFloatRows = v end)
       slide("Tiles in a row", 1, MAX + 1, 1, function() return (HS.grid()) end, function(c, v) c.barFloatRow, c.barFloatRows = v, 0 end)
       local mid = UI:Button(p, "Back to the middle of the screen", 220, 22, function() cfg().barAt = nil; HS.floatDraw(true) end); mid:SetPoint("TOPLEFT", 0, y - 4)
+      local bc = UI:Button(p, "Border colour...", 130, 22, function() S:ShowBiBOptions(6) end, "The colours of the border, the times and the glow, and how bright they are."); bc:SetPoint("LEFT", mid, "RIGHT", 8, 0)
 
       -- Buff alerts
       p, y = pages[3], 0
       tick("Buff alerts", "barAlert", "Points out buffs that are missing. Which items: the Buff alert ticks under Items.")
       drop("Where", WHEN, function(c) return c.barAlertWhen or "always" end, function(c, v) c.barAlertWhen = v end)
       drop("Glow", GLOWS, function(c) return c.barAlertGlow or "low" end, function(c, v) c.barAlertGlow = v end)
+      drop("Glow style", STYLES, function(c) return c.barGlowStyle or "outer" end, function(c, v) c.barGlowStyle = v end)
+      slide("Glow width", 2, 14, 1, function(c) return tonumber(c.barGlowWidth) or 6 end, function(c, v) c.barGlowWidth = v end, function(v) return math.floor(v + 0.5) .. " px" end)
+      drop("Text on the icon", TEXTS, function(c) return c.barAlertText or "all" end, function(c, v) c.barAlertText = v end)
       drop("Sound when it runs out", SOUNDS, function(c) return c.barAlertSound or "none" end, function(c, v) c.barAlertSound = v; HS.sound(v) end)
       slide("Running out at", 0, 30, 1, function(c) return tonumber(c.barAlertLow) or 5 end, function(c, v) c.barAlertLow = v end, function(v) v = math.floor(v + 0.5); return v == 0 and "never" or v .. " min" end)
       y = y - 6
@@ -2386,7 +2493,7 @@ do
       for _, t in ipairs(items) do
         t.total = count(t.id); t.worn = t.total == 0 and worn(t.id)
         local gone = t.total == 0 and not t.worn
-        t.f.icon:SetDesaturated(gone); t.f.icon:SetAlpha(gone and 0.55 or 1)
+        local v = gone and 0.5 or 1; t.f.icon:SetDesaturated(gone); t.f.icon:SetVertexColor(v, v, v)
         texts(t)
       end
     end
@@ -2487,10 +2594,15 @@ do
         pick("Timers", { { value = "strip", text = "Buff time under the icon" }, { value = "one", text = "One number at a time" }, { value = "wide", text = "Wide" } }, "barTimers")
         row("Slider", "Roundness", y, 0, 5, 1, get("barRound", 0), set("barRound"))
         row("Slider", "Space between", y, 0, 20, 1, function() return HS.gap() end, set("barGap"))
+        row("Slider", "Border", y, 0, 6, 1, function() return HS.px() end, set("barBorder"))
+        row("Toggle", "Border shows the buff and cooldown", y, get("barBorderBuff", true), set("barBorderBuff"))
         row("SectionHeader", "Buff alerts", y)
         row("Toggle", "Buff alerts", y, get("barAlert", true), set("barAlert"))
         pick("Where", WHEN, "barAlertWhen")
         pick("Glow", GLOWS, "barAlertGlow")
+        pick("Glow style", STYLES, "barGlowStyle")
+        row("Slider", "Glow width", y, 2, 14, 1, get("barGlowWidth", 6), set("barGlowWidth"))
+        pick("Text on the icon", TEXTS, "barAlertText")
         pick("Sound when it runs out", SOUNDS, "barAlertSound")
         row("Slider", "Running out at (minutes)", y, 0, 30, 1, get("barAlertLow", 5), set("barAlertLow"))
         row("SectionHeader", "More", y)
@@ -3508,7 +3620,7 @@ function S:ShowBiBOptions(tab)
   p, y = page(6), 0
   local colNote = UI:Text(p, "|cff888888Click a colour to change it. The slider makes it darker or brighter.|r", "small"); colNote:SetPoint("TOPLEFT", 0, y); y = y - 22
   for _, it in ipairs({ { "new", "New items (glow)" }, { "bad", "Can't be used" }, { "quest", "Quest items" }, { "quality", "Quality borders", true },
-    { "up", "Buff running" }, { "low", "Buff running out" }, { "off", "Buff missing" }, { "cd", "Cooldown" }, { "alert", "Buff alert glow", true } }) do
+    { "up", "Buff running" }, { "low", "Buff running out" }, { "off", "Buff missing" }, { "cd", "Cooldown" }, { "border", "Active bar border" }, { "alert", "Buff alert glow", true } }) do
     local k = it[1]
     local box
     if not it[3] then
@@ -3525,6 +3637,10 @@ function S:ShowBiBOptions(tab)
     ctl[#ctl + 1] = function() s:SetValue(COL.bright(k)); if box then box.Refresh() end end
   end
   y = y - 6
+  label(p, "New items' glow")
+  local ngDrop = UI:Dropdown(p, 230, S.BiBHearth.glowStyles, cfg().newGlowStyle or "full", function(v) cfg().newGlowStyle = v; COL.changed() end)
+  ngDrop:SetPoint("TOPLEFT", 136, y); y = y - 34
+  ctl[#ctl + 1] = function() ngDrop:SetValue(cfg().newGlowStyle or "full") end
   local colReset = UI:Button(p, "Usual colours", 130, 22, function() cfg().colors, cfg().bright = {}, {}; COL.changed(); opts.refresh() end)
   colReset:SetPoint("TOPLEFT", 0, y)
 
