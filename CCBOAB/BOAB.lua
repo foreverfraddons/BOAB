@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 39) end
+if S.ModuleRev then S:ModuleRev("BiB", 40) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -4948,6 +4948,7 @@ function S:RefreshBiBBank()
   local winW = W or (fullW + c.pad * 2 + 6)
   -- tabs wrap onto more rows when they don't fit across the window
   local bagRow = S.BiBBankBagRow(live, winW)
+  if bankWin.bagsBtn then bankWin.bagsBtn:SetAlpha(live and 1 or 0.4) end      -- (only at a banker, in your own bank)
   local tabRows, tx = 0, 10
   for _, b in ipairs(tabBtns) do
     local w = b.tabW or 60
@@ -5288,10 +5289,6 @@ local function bankSortMenu(anchor)
   items[#items + 1] = { text = "Use my bags' sorting", tip = "Copy how B.O.A.B. sorts your bags.", func = function()
     v.sort, v.desc, v.group = c.sort, c.desc, (c.split and "bag") or (c.group and "sections") or "none"; v.noSort = c.noSort and true or false; S:RefreshBiBBank()
   end }
-  if not isGuildView() then
-    items[#items + 1] = { text = "Show the bank's bag slots", checked = c.bankBagRow ~= false, tip = "At the banker: the bags in your bank, to add, swap or take out, and the next slot to buy.",
-      func = function() c.bankBagRow = c.bankBagRow == false; S:RefreshBiBBank() end }
-  end
   items[#items + 1] = { text = "Boxes...", tip = "Your own boxes for sets, mats, collectables...", func = function() later(function() boxesMenu(anchor) end) end }
   if cfg().bankSize then
     items[#items + 1] = { text = "Fit the window to the bank again", tip = "Forget the size you dragged it to.", func = function() cfg().bankSize = nil; S:RefreshBiBBank() end }
@@ -5630,7 +5627,17 @@ local function buildBank()
   bankWin = UI:Window("CC_BiBBank", "Your bank", 420, 300, { header = HEAD })
   bankWin:SetFrameStrata("MEDIUM")
   bankWin:HeaderButton("roster", "Whose bank?", "Pick another character (or the warband bank). Every character's bank is remembered after you open it once.", function(self) charMenu(self) end)
-  bankWin:HeaderButton("bag", "Your bags", "Open B.O.A.B.", function() S:ShowBiB() end)
+  -- on / off, like "Your bags" in the bag window (rev 40; it used to open your bags)
+  bankWin.bagsBtn = bankWin:HeaderButton("bag", "Bank bags", "Show the bags in your bank along the top, at a banker: add, swap or take out bags, buy the next slot - hover one to light up what's in it.", function()
+    local c = cfg()
+    local here = bankOpen and (bankView or charKey()) == charKey()
+    if here and bankWin.unopened then S:Print("Open your bank first: click the + at the top left.") return end
+    c.bankBagRow = c.bankBagRow == false
+    if not here or combat() then
+      S:Print("Your bank's bags " .. (c.bankBagRow and "will show" or "will be hidden") .. (here and " after the fight." or " at a banker."))
+    end
+    S:RefreshBiBBank()
+  end)
   bankWin:HeaderButton("box", "Boxes", "Make your own boxes (sets, mats, collectables...) - shown as a bordered box in the bank or on a tab of their own. Right-click an item to put it in one.", function(self) boxesMenu(self) end)
   bankWin:HeaderButton("sort", "Sort the bank", "How the bank view is sorted and grouped (separate from your bags; the guild bank has its own).", function(self) bankSortMenu(self) end)
   bankWin.logBtn = bankWin:HeaderButton("book", "Guild bank log", "Who put in and took out what (and the gold log), from your last visit to the guild vault.", function()
