@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 43) end
+if S.ModuleRev then S:ModuleRev("BiB", 44) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -34,8 +34,8 @@ local DEF = {
   bg = "theme", bgColor = { 0.06, 0.06, 0.07 }, bgAlpha = 0.94, edgeColor = { 0.32, 0.32, 0.36 }, edgeTheme = true,
   slot = "theme", slotColor = { 0.13, 0.13, 0.15 }, slotAlpha = 0.9, round = 0,
   -- sorting
-  sortButton = false,                -- a button by the search box: sorted view / your own order (rev 41)
-  noSort = false,                    -- sorting off: every slot where it is in your bags (rev 38)
+  sortButton = false,                -- a button by the search box that flips Self Sorting (rev 41)
+  noSort = false,                    -- Self Sorting: items stay in your bags' own order, in any layout (rev 38 / 44)
   sort = "type", desc = false, group = true, flow = true, headers = true, split = false,
   empty = "one", reagentSplit = true, reagentColor = { 0.25, 0.75, 0.45 }, newFirst = true, junkLast = true, cats = {},
   -- show
@@ -69,6 +69,16 @@ local function cfg()
   g.bib = type(g.bib) == "table" and g.bib or {}
   local b = g.bib
   for k, v in pairs(DEF) do if b[k] == nil then b[k] = copy(v) end end
+  if not b.r44 then
+    -- rev 44: sorting off keeps the layout now. It used to drop the sections, and they came back with the sorting:
+    -- groupWas does that for a set-up from then, until a layout is picked
+    b.r44 = true
+    if b.noSort and b.group and not b.split then b.group, b.groupWas = false, true end
+  end
+  if b.groupWas and not b.noSort then b.groupWas = nil; if not b.split then b.group = true end end
+  if b.newFirst == false then b.newFirst = true; b.cats = type(b.cats) == "table" and b.cats or {}; b.cats.new = false end      -- (one tick for new items now)
+  if b.junkLast == false then b.junkLast = true end
+  if b.sort == "bag" then b.sort, b.noSort = "type", true end      -- (the "Bag order" sort: Self Sorting)
   return b
 end
 S.BiBConfig = cfg
@@ -763,7 +773,6 @@ local SORTS = {
   { value = "count", text = "Stack size", tip = "Biggest stacks first." },
   { value = "newest", text = "Newest", tip = "The last things you picked up first." },
   { value = "id", text = "Item ID", tip = "The game's item number." },
-  { value = "bag", text = "Bag order", tip = "In the order your bags hold them, inside each section. Junk and the kinds you keep at the bottom still go last." },
 }
 S.BiBSorts = SORTS
 -- item types (the game's item classes), default order
@@ -865,10 +874,12 @@ local function key(r, mode)
   if v == nil then v = primary(r, mode); k[mode] = v end
   return v
 end
--- sorting off (rev 38): the same settings, but every slot stays where it is - no sections, nothing kept
--- last, and free slots in their own places (or hidden). One box per bag still works.
+-- Self Sorting (rev 38, any layout since rev 44): the same settings, but items stay in the order of their
+-- slots. Without sections every slot is where it is in the bags, free ones too (or hidden): `spots`.
 function S.BiBPlain(c)
-  return setmetatable({ plain = true, group = false, sort = "bag", desc = false, junkLast = false, empty = c.empty == "none" and "none" or "all" }, { __index = c })
+  local g = c.group and not c.split
+  return setmetatable({ plain = true, spots = not g, group = g and true or false, sort = "bag", desc = false, junkLast = false,
+    empty = g and c.empty or (c.empty == "none" and "none" or "all") }, { __index = c })
 end
 local function less(a, b, c)
   if c.plain then
@@ -972,7 +983,7 @@ local function sections(list, c, onlyBag, holes)
           s.color = classColor()
         end
       else s = sec("all", "", 1) end
-      if r.empty and not (c.plain and c.empty == "all") then s.empties[#s.empties + 1] = r else s.items[#s.items + 1] = r end
+      if r.empty and not (c.spots and c.empty == "all") then s.empties[#s.empties + 1] = r else s.items[#s.items + 1] = r end
     end
   end
   if c.group and not c.split then
@@ -1860,7 +1871,8 @@ do
       if pick[e.id] then gone[pick[e.id]] = true end
     end
     local out = {}
-    local keep = cfg().noSort and cfg().empty ~= "none"      -- (sorting off: a dim picture stays in its place)
+    local c = cfg()
+    local keep = c.noSort and (c.split or not c.group) and c.empty ~= "none"      -- (Self Sorting, no sections: a dim picture stays in its place)
     for _, r in ipairs(list) do
       if not gone[r] then out[#out + 1] = r
       elseif keep then out[#out + 1] = { bag = r.bag, slot = r.slot, family = r.family, cat = r.cat, icon = r.icon, name = r.name, onBar = true } end
@@ -2271,7 +2283,6 @@ do
   S:On("CURSOR_CHANGED", function() HS.cursor() end)
 
   -- the set-up window ----------------------------------------------------------
-  local setup
   local function bagMenu(anchor)
     local seen, items = {}, {}
     for _, r in ipairs((scan(true))) do
@@ -2292,33 +2303,8 @@ do
     if #items == 0 then menu[#menu + 1] = { text = "|cff888888Nothing you can use right now.|r", title = true } end
     UI:Menu(anchor, menu)
   end
-  local setupTab, setupH = 1, { 0, 448, 444 }
-  function HS.drawSetup()
-    if not setup or not setup:IsShown() then return end
-    local l, c = HS.list(), cfg()
-    for i = 1, MAX do
-      local row, e = setup.rows[i], l[i]
-      row:SetShown(e ~= nil)
-      if e then
-        row.id = e.id
-        local ok, icon = pcall(function() return C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(e.id) end)
-        row.icon:SetTexture(ok and icon or QMARK)
-        row.n:SetText((GII and GII(e.id)) or ("Item " .. e.id))
-        row.up:SetEnabled(i > 1); row.down:SetEnabled(i < #l)
-        row.warn:SetChecked(HS.warns(e))
-      end
-    end
-    setup.none:SetShown(#l == 0)
-    setupH[1] = 158 + math.max(2, #l) * 26
-    setup:SetHeight(setupH[setupTab])
-    for _, f in ipairs(setup.sync) do f(c) end
-  end
-  local drawQueued
-  S:On("GET_ITEM_INFO_RECEIVED", function()
-    if drawQueued or not setup or not setup:IsShown() then return end
-    drawQueued = true
-    C_Timer.After(0.3, function() drawQueued = false; HS.drawSetup() end)
-  end)
+  HS.MAX, HS.bagMenu = MAX, bagMenu
+  function HS.drawSetup() if S.BiBOptionsRefresh then S.BiBOptionsRefresh() end end
   -- what's new on the bar everywhere it's drawn
   function HS.redraw() S:RefreshBiB(true); HS.floatDraw(); if S.BiBOptionsRefresh then S.BiBOptionsRefresh() end end
   local ROUND = { [0] = "Square", "Slight", "Soft", "Round", "Rounder", "Circle" }
@@ -2326,107 +2312,13 @@ do
   local GLOWS = { { value = "low", text = "When it's missing or running out" }, { value = "missing", text = "Only when it's missing" }, { value = "off", text = "No glow" } }
   local TEXTS = { { value = "all", text = "Times, ON and OFF" }, { value = "times", text = "Times only, no ON or OFF" }, { value = "none", text = "No buff text" } }
   local STYLES = { { value = "outer", text = "Outer - around the icon" }, { value = "inner", text = "Inner - inside its edge" }, { value = "both", text = "Both" }, { value = "full", text = "Over the whole icon" } }
-  HS.glowStyles = STYLES
   local SOUNDS = { { value = "none", text = "No sound" }, { value = "MAP_PING", text = "Ping" }, { value = "READY_CHECK", text = "Ready check" }, { value = "RAID_WARNING", text = "Raid warning" }, { value = "ALARM_CLOCK_WARNING_3", text = "Alarm clock" } }
   function HS.sound(k)
     k = k or cfg().barAlertSound
     if k and k ~= "none" and PlaySound and SOUNDKIT and SOUNDKIT[k] then PlaySound(SOUNDKIT[k], "Master") end
   end
-  function HS.setup(tab)
-    if not setup then
-      setup = UI:Window("CC_BiBActive", "Active bar", 430, 260)
-      setup:SetFrameStrata("HIGH")
-      setup.sync = {}
-      local pages = {}
-      for i = 1, 3 do local p = CreateFrame("Frame", nil, setup); p:SetPoint("TOPLEFT", 18, -74); p:SetPoint("BOTTOMRIGHT", -18, 44); pages[i] = p end
-      setup.tabs = UI:SubTabs(setup, { "Items", "Look", "Buff alerts" }, function(i)
-        setupTab = i
-        for j, p in ipairs(pages) do p:SetShown(i == j) end
-        HS.drawSetup()
-      end)
-      setup.tabs:SetPoint("TOPLEFT", 16, -38); setup.tabs:SetPoint("RIGHT", -16, 0)
-      local done = UI:Button(setup, "Done", 70, 22, function() setup:Hide() end); done:SetPoint("BOTTOMRIGHT", -16, 14)
-
-      -- Items
-      local p = pages[1]
-      local note = UI:Text(p, "|cff888888Drag items onto the bar or into this window.\nIn a fight, right-click a tile in your bags to use it (not worn trinkets).|r", "small")
-      note:SetPoint("TOPLEFT", 0, 0); note:SetPoint("RIGHT", 0, 0)
-      setup.none = UI:Text(p, "|cff888888Nothing here yet - the bar just holds your hearthstone.|r", "small"); setup.none:SetPoint("TOPLEFT", 0, -48)
-      setup.rows = {}
-      for i = 1, MAX do
-        local row = CreateFrame("Button", nil, p)
-        row:SetSize(394, 24); row:SetPoint("TOPLEFT", 0, -(34 + (i - 1) * 26))
-        row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(20, 20); row.icon:SetPoint("LEFT", 2, 0); row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        row.n = UI:Text(row, "", "small"); row.n:SetPoint("LEFT", 28, 0); row.n:SetWidth(158); row.n:SetWordWrap(false)
-        row.up = UI:Button(row, "^", 24, 18, function() HS.move(row.id, -1) end, "Move left"); row.up:SetPoint("LEFT", 190, 0)
-        row.down = UI:Button(row, "v", 24, 18, function() HS.move(row.id, 1) end, "Move right"); row.down:SetPoint("LEFT", 216, 0)
-        row.warn = UI:Check(row, "Buff alert", false, function(v)
-          local _, e = HS.find(row.id)
-          if e then e.warn = v; HS.changed() end
-        end, "Show OFF while the buff this item gives is missing. How it looks, where and when: Buff alerts, above.")
-        row.warn:SetPoint("LEFT", 252, 0)
-        row.x = UI:Button(row, "X", 24, 18, function() HS.remove(row.id) end, "Take it off the bar"); row.x:SetPoint("RIGHT", 0, 0)
-        row:SetScript("OnReceiveDrag", function() HS.drop() end)
-        row:SetScript("OnClick", function() HS.drop() end)
-        setup.rows[i] = row
-      end
-      setup:SetScript("OnReceiveDrag", function() HS.drop() end)
-      setup:HookScript("OnMouseUp", function() HS.drop() end)
-      local add = UI:Button(p, "Add from your bags...", 160, 22, function(self) bagMenu(self) end, "Tick the items you want on the bar.")
-      add:SetPoint("BOTTOMLEFT", 0, -30)
-
-      -- Look
-      local y
-      local function drop(label, opts, get, set)
-        local t = UI:Text(p, label, "small"); t:SetPoint("TOPLEFT", 0, y - 4)
-        local d = UI:Dropdown(p, 258, opts, get(cfg()), function(v) set(cfg(), v); HS.redraw() end)
-        d:SetPoint("TOPLEFT", 136, y); y = y - 30
-        setup.sync[#setup.sync + 1] = function(c) d:SetValue(get(c)) end
-      end
-      local function slide(label, lo, hi, step, get, set, fmt)
-        local s = UI:Slider(p, 394, label, lo, hi, step, get(cfg()), function(v) set(cfg(), v); HS.redraw(); HS.drawSetup() end, fmt)
-        s:SetPoint("TOPLEFT", 0, y); y = y - 28
-        setup.sync[#setup.sync + 1] = function(c) s:SetValue(get(c)) end
-      end
-      local function tick(label, key, tip)
-        local k = UI:Check(p, label, cfg()[key], function(v) cfg()[key] = v; HS.redraw() end, tip)
-        k:SetPoint("TOPLEFT", 0, y); y = y - 26
-        setup.sync[#setup.sync + 1] = function(c) k:SetChecked(c[key]) end
-      end
-      p, y = pages[2], 0
-      drop("Timers", { { value = "strip", text = "Buff time under the icon" }, { value = "one", text = "One number at a time" }, { value = "wide", text = "Wide - both times beside the icon" } },
-        function() return HS.timers() end, function(c, v) c.barTimers = v end)
-      slide("Roundness", 0, 5, 1, function(c) return tonumber(c.barRound) or 0 end, function(c, v) c.barRound = v end, function(v) return ROUND[math.floor(v + 0.5)] or "" end)
-      slide("Space between", 0, 20, 1, function() return HS.gap() end, function(c, v) c.barGap = v end, function(v) return math.floor(v + 0.5) .. " px" end)
-      slide("Border", 0, 6, 1, function() return HS.px() end, function(c, v) c.barBorder = v end, function(v) v = math.floor(v + 0.5); return v == 0 and "none" or v .. " px" end)
-      tick("Border shows the buff and cooldown", "barBorderBuff", "The border takes the colour of the buff (running, running out, missing) or the cooldown. Off: always the border's own colour (Border colour, below).")
-      y = y - 8
-      tick("Show it on the screen too", "barFloat", "It stays there with your bags closed, and works in a fight. Move it by the grip at its left end or in EllesmereUI's Unlock Mode, and drag its corner to resize it.")
-      tick("Lock it in place", "barFloatLock", "Hides the grips you move and resize it by.")
-      slide("Size on the screen", 0.6, 2, 0.05, function(c) return tonumber(c.barFloatSize) or 1 end, function(c, v) c.barFloatSize = v end, function(v) return string.format("%d%%", v * 100 + 0.5) end)
-      slide("Rows", 1, MAX + 1, 1, function(c) local n = tonumber(c.barFloatRows) or 0; if n > 0 then return n end local _, rows = HS.grid(); return rows end, function(c, v) c.barFloatRows = v end)
-      slide("Tiles in a row", 1, MAX + 1, 1, function() return (HS.grid()) end, function(c, v) c.barFloatRow, c.barFloatRows = v, 0 end)
-      local mid = UI:Button(p, "Back to the middle of the screen", 220, 22, function() cfg().barAt = nil; HS.floatDraw(true) end); mid:SetPoint("TOPLEFT", 0, y - 4)
-      local bc = UI:Button(p, "Border colour...", 130, 22, function() S:ShowBiBOptions(6) end, "The colours of the border, the times and the glow, and how bright they are."); bc:SetPoint("LEFT", mid, "RIGHT", 8, 0)
-
-      -- Buff alerts
-      p, y = pages[3], 0
-      tick("Buff alerts", "barAlert", "Points out buffs that are missing. Which items: the Buff alert ticks under Items.")
-      drop("Where", WHEN, function(c) return c.barAlertWhen or "always" end, function(c, v) c.barAlertWhen = v end)
-      drop("Glow", GLOWS, function(c) return c.barAlertGlow or "low" end, function(c, v) c.barAlertGlow = v end)
-      drop("Glow style", STYLES, function(c) return c.barGlowStyle or "outer" end, function(c, v) c.barGlowStyle = v end)
-      slide("Glow width", 2, 14, 1, function(c) return tonumber(c.barGlowWidth) or 6 end, function(c, v) c.barGlowWidth = v end, function(v) return math.floor(v + 0.5) .. " px" end)
-      drop("Text on the icon", TEXTS, function(c) return c.barAlertText or "all" end, function(c, v) c.barAlertText = v end)
-      drop("Sound when it runs out", SOUNDS, function(c) return c.barAlertSound or "none" end, function(c, v) c.barAlertSound = v; HS.sound(v) end)
-      slide("Running out at", 0, 30, 1, function(c) return tonumber(c.barAlertLow) or 5 end, function(c, v) c.barAlertLow = v end, function(v) v = math.floor(v + 0.5); return v == 0 and "never" or v .. " min" end)
-      y = y - 6
-      local cols = UI:Button(p, "Colours and glow...", 160, 22, function() S:ShowBiBOptions(6) end, "The colours of the times and the glow, and how bright they are."); cols:SetPoint("TOPLEFT", 0, y)
-      local hint = UI:Text(p, "|cff888888Which items are watched: tick Buff alert next to them under Items. In a fight the game hides your buffs, so the bar goes by the time it last saw.|r", "small")
-      hint:SetPoint("TOPLEFT", 0, y - 34); hint:SetPoint("RIGHT", 0, 0)
-      setup:HookScript("OnShow", function() HS.drawSetup() end)
-    end
-    setup:Show(); setup:Raise(); setup.tabs:Select(tab or setupTab)
-  end
+  HS.lists = { round = ROUND, when = WHEN, glows = GLOWS, texts = TEXTS, styles = STYLES, sounds = SOUNDS }      -- (for the settings drawer)
+  function HS.setup(part) S:ShowBiBOptions("Active bar", part) end
   -- the bar on the screen (rev 35, user 2026-12-24: "show active bar on screen without bag open that you
   -- can move around, make it movable in ellesmere unlock mode aswell") ------------------------------
   -- Real secure buttons that use the item by its ID, so both clicks work in a fight - which also means
@@ -2495,7 +2387,7 @@ do
     local function gripMenu(self)
       UI:Menu(self, { { text = "Active bar", title = true },
         { text = "Set up the active bar...", func = function() HS.setup() end },
-        { text = "Lock it in place", tip = "Hides the grips. Unlock it again in the set-up window.", func = function() cfg().barFloatLock = true; HS.floatDraw(); if HS.drawSetup then HS.drawSetup() end end },
+        { text = "Lock it in place", tip = "Hides the grips. Unlock it again in the settings (Active bar).", func = function() cfg().barFloatLock = true; HS.floatDraw(); if HS.drawSetup then HS.drawSetup() end end },
         { text = "Back to the middle of the screen", func = function() cfg().barAt = nil; HS.floatDraw(true) end },
         { text = "Take it off the screen", func = function() cfg().barFloat = false; HS.floatDraw(); if HS.drawSetup then HS.drawSetup() end end } })
     end
@@ -2695,9 +2587,9 @@ do
         row("Slider", "Running out at (minutes)", y, 0, 30, 1, get("barAlertLow", 5), set("barAlertLow"))
         row("SectionHeader", "More", y)
         local function leave(fn) return function() if e.Toggle then pcall(e.Toggle, e) end; fn() end end
-        row("WideButton", "Choose the items on the bar", y, leave(function() HS.setup(1) end))
-        row("WideButton", "Colours and glows", y, leave(function() S:ShowBiBOptions(6) end))
-        row("WideButton", "All B.O.A.B. settings", y, leave(function() S:ShowBiBOptions(1) end))
+        row("WideButton", "Choose the items on the bar", y, leave(function() HS.setup() end))
+        row("WideButton", "Colours and glows", y, leave(function() HS.setup("Colour and strength") end))
+        row("WideButton", "All B.O.A.B. settings", y, leave(function() S:ShowBiBOptions() end))
         return math.abs(y)
       end
       local ok, done = pcall(e.RegisterPlugin, "CCBOAB", { label = "B.O.A.B.", modules = { { key = "Bar", title = "Active bar",
@@ -3013,7 +2905,7 @@ local function layout()
   win.scroll:SetVerticalScroll(math.min(win.scroll:GetVerticalScroll() or 0, win.scrollMax))
   win.search:SetShown(c.search)
   S.BiBSortButton(win, cfg().noSort, function() cfg().noSort = not cfg().noSort; S.BiBOrderChanged() end)
-  if c.sortButton and fullW + c.pad * 2 < 180 then win.search:Hide() end      -- (no room for both)
+  if c.sortButton and fullW + c.pad * 2 < 200 then win.search:Hide() end      -- (no room for both)
   win.freeText:SetText(c.free and (free .. " / " .. total .. " free") or "")
   win.gold:SetText(c.gold and moneyText() or "")
   win:SetScale(c.scale)
@@ -3174,60 +3066,45 @@ local function restorePos()
   end
 end
 
--- The sort button by the search box (rev 41, user 2026-12-25): one click between the sorted view and your own
--- order. It only changes what the window shows; nothing is moved in your bags or bank.
+-- The sort button by the search box (rev 41, user 2026-12-25): one click flips Self Sorting. It only changes what the window shows; nothing is moved in your bags or bank.
 function S.BiBSortButton(w, off, flip)
   local on = cfg().sortButton and true or false
   local b = w.quickSort
   if on and not b then
-    b = UI:Button(w, "Sort", 74, 20, function() if w.quickFlip then w.quickFlip() end end,
-      "Switch between the sorted view and your own order. Nothing is moved in your bags or bank - in your own order you arrange items yourself by dragging them.")
+    b = UI:Button(w, "Sort", 96, 20, function() if w.quickFlip then w.quickFlip() end end,
+      "Switch between B.O.A.B.'s sorting and Self Sorting, where items stay where you drag them. Nothing is moved in your bags or bank.")
     b:SetPoint("TOPRIGHT", -10, -(HEAD + 6))
     w.quickSort = b
   end
   w.quickFlip = flip
-  if b then b:SetShown(on); if on then b:SetText(off and "Sort" or "My order") end end
+  if b then b:SetShown(on); if on then b:SetText(off and "Sort" or "Self Sorting") end end
   if w.search and w.quickOn ~= on then
     w.quickOn = on
     w.search:ClearAllPoints()
-    w.search:SetPoint("TOPLEFT", 10, -(HEAD + 6)); w.search:SetPoint("RIGHT", on and -90 or -10, 0)
+    w.search:SetPoint("TOPLEFT", 10, -(HEAD + 6)); w.search:SetPoint("RIGHT", on and -112 or -10, 0)
   end
 end
 function S.BiBSortButtonRow()
   local c = cfg()
-  return { text = "Show a sort button", checked = c.sortButton, tip = "A button by the search box, in your bags and your bank: click it for the sorted view, click again for your own order. It never moves your items.",
+  return { text = "Show a sort button", checked = c.sortButton, tip = "A button by the search box, in your bags and your bank, that flips Self Sorting. It never moves your items.",
     func = function() c.sortButton = not c.sortButton; S.BiBOrderChanged() end }
 end
 
 local function sortMenu(self)
   local c = cfg()
   local off = c.noSort and true or false
-  -- (a row that turns sorting back on closes the menu: the other rows change with it)
-  local function on() if off then c.noSort = false; S.BiBOrderChanged() end end
-  local items = { { text = "Sort my items", checked = not off, tip = "Off: arrange your items yourself by dragging them. Everything stays in the slot it has in your bags, free slots too - no sections, nothing moved to the end. Your sorting is kept for when you turn it back on.",
-    func = function() c.noSort = not off; S.BiBOrderChanged() end }, S.BiBSortButtonRow(), { text = "Sort by", title = true } }
+  local D = S.BiBDrawer
+  local items = { { text = "Self Sorting", checked = off, tip = D.SELF_TIP, func = function() c.noSort = not off; S.BiBOrderChanged() end },
+    S.BiBSortButtonRow(), { text = "Show my items as", title = true } }
+  for _, l in ipairs(D.LAYOUTS) do
+    items[#items + 1] = { text = l.text, tip = l.tip, checked = D.layout() == l.value, func = function() D.setLayout(l.value) end }
+  end
+  items[#items + 1] = { text = "Sort by", title = true }
   for _, s in ipairs(SORTS) do
-    items[#items + 1] = { text = s.text, tip = s.tip, checked = not off and c.sort == s.value, keep = not off,
-      func = function() c.sort = s.value; on(); S:RefreshBiB(true) end }
+    items[#items + 1] = { text = s.text, tip = s.tip, checked = not off and c.sort == s.value, func = function() c.sort, c.noSort = s.value, false; S.BiBOrderChanged() end }
   end
-  if off then -- (nothing to order)
-  elseif c.sort == "type" then
-    items[#items + 1] = { text = "   Type order...", tip = "Drag the kinds of items into the order you want, and pick ones to keep at the bottom of the bag.",
-      func = function() C_Timer.After(0, function() S:ShowBiBTypeOrder() end) end }
-  end
-  if not off and c.sort ~= "type" then items[#items + 1] = { text = "Keep at the bottom...", tip = "Put chosen kinds of items (quest items, say) at the bottom of the bag; everything else fills from the top.",
-    func = function() C_Timer.After(0, function() S:ShowBiBTypeOrder() end) end } end
-  items[#items + 1] = { text = "Reverse the order", checked = not off and c.desc, keep = true, disabled = off, func = function() c.desc = not c.desc; S:RefreshBiB(true) end }
-  items[#items + 1] = { text = "Group into sections", checked = not off and c.group and not c.split, keep = not off,
-    tip = "Equipment, consumables, trade goods, junk... each in its own section.",
-    func = function() if off then c.group, c.split = true, false; on() return end c.group = not c.group; if c.group then c.split = false end; S:RefreshBiB(true) end }
-  items[#items + 1] = { text = "One section per bag", checked = c.split, keep = true,
-    func = function() c.split = not c.split; S:RefreshBiB(true) end }
-  items[#items + 1] = { text = "Section order...", tip = "Pick which kinds of items come first and which go last.", func = function() S:ShowBiBOptions(3) end }
-  items[#items + 1] = { text = "My sections...", tip = "Make sections of your own and choose what goes in them.", func = function() C_Timer.After(0, function() CS.manage(self) end) end }
-  items[#items + 1] = { text = "Currencies to show...", tip = "Pick currencies to show along the bottom, next to your gold.",
-    func = function() if S.BiBCurrencyMenu then C_Timer.After(0, function() S.BiBCurrencyMenu(win and win.currBtn or self) end) end end }
-  items[#items + 1] = { text = "More options...", func = function() S:ShowBiBOptions() end }
+  items[#items + 1] = { text = "Reverse the order", checked = not off and c.desc, disabled = off, func = function() c.desc = not c.desc; S.BiBOrderChanged() end }
+  items[#items + 1] = { text = "All settings...", func = function() S:ShowBiBOptions("Layout") end }
   UI:Menu(self, items)
 end
 
@@ -3240,7 +3117,7 @@ local function build(hidden)
   win.bibTex:SetPoint("TOPLEFT", 3, -3); win.bibTex:SetPoint("BOTTOMRIGHT", -3, 3)
   UI:Skin(win, function() applyBackground(cfg()) end)
   win.title:SetText("B.O.A.B.")
-  win:HeaderButton("settings", "B.O.A.B. options", "Look, sorting, what to show, when it opens.", function() S:ShowBiBOptions() end)
+  win.setBtn = win:HeaderButton("settings", "Settings", "They slide out of the side of your bags. Click again to put them away.", function() S:ToggleBiBOptions(win) end)
   win.sortBtn = win:HeaderButton("sort", "Sort", "How B.O.A.B. sorts and groups your items (nothing is moved in your real bags).", function(self, btn)
     sortMenu(self)
   end)
@@ -3249,6 +3126,7 @@ local function build(hidden)
     local cc = cfg(); cc.bagBar = not cc.bagBar
     if not cc.bagBar then onlyBag = nil end
     S:RefreshBiB(true)
+    S.BiBOptionsRefresh()
   end)
   win:HeaderButton("chest", "Your bank", "See your bank from anywhere - B.O.A.B. remembers it every time you visit a banker. Your other characters' banks too.", function()
     S:ToggleBiBBank()
@@ -3475,323 +3353,770 @@ S:On("TRADE_CLOSED", closeFor)
 S:Listen("LOGIN", function() if S:BiBIsOn() then hookBlizz() end end)
 
 ---------------------------------------------------------------------------
--- Options window
+-- Settings: one drawer that slides out of the side of the bag (rev 44, user 2026-12-25: designs E + F,
+-- "Put the toolbar in the drawer", "just animate it coming out and going back in and make sure it changes
+-- sides depending on the edge of the screen"). Top to bottom: seven buttons (one page each), the sorting
+-- switches that stay on every page, the page. It took over the options window's six tabs and the active
+-- bar's own window. D.host is the window it hangs on: the bags, or the bank (its own gear); with B.O.A.B.
+-- switched off there is none, and it's a window by itself.
 ---------------------------------------------------------------------------
-local function swatch(parent, label, col, onChange)
-  local f = CreateFrame("Button", nil, parent)
-  f:SetSize(200, 20)
-  f.box = f:CreateTexture(nil, "ARTWORK"); f.box:SetSize(28, 16); f.box:SetPoint("LEFT")
-  f.edge = f:CreateTexture(nil, "BACKGROUND"); f.edge:SetPoint("TOPLEFT", f.box, -1, 1); f.edge:SetPoint("BOTTOMRIGHT", f.box, 1, -1); f.edge:SetColorTexture(0, 0, 0, 1)
-  f.label = UI:Text(f, label, "small"); f.label:SetPoint("LEFT", f.box, "RIGHT", 8, 0)
-  local function show() local c = col(); f.box:SetColorTexture(c[1], c[2], c[3], 1) end
-  f:SetScript("OnClick", function() COL.pick(col(), function() show(); onChange() end) end)
-  f.Refresh = show
-  show()
-  return f
-end
+do
+  local W, TOOLS_H, PADX = 440, 50, 16
+  local IW = W - PADX * 2 - 14                              -- a row (the scroll bar goes beside it)
+  local D = { pages = {}, tabs = {}, p = 0, at = "Layout" }
+  S.BiBDrawer = D
+  local TABS = { { "Layout", "layout", "Layout and sections" }, { "Look", "look", "Size and colours" }, { "Marks", "marks", "Marks on items" },
+    { "Window", "window", "Search, bags and gold" }, { "Active bar", "actbar", "Active bar" }, { "Bank", "bank", "Bank" }, { "General", "general", "General" } }
+  local OLD = { "Look", "Layout", "Layout", "Marks", "General", "Marks" }     -- the options window's tabs, by number
 
-local OPT_W, OPT_H = 520, 610
-function S:ShowBiBOptions(tab)
-  if opts then opts:Show(); opts:Raise(); if opts.refresh then opts.refresh() end; if tab and opts.tabs then opts.tabs:Select(tab) end return end
-  opts = UI:Window("CC_BiBOptions", "B.O.A.B. options", OPT_W, OPT_H)
-  opts:SetFrameStrata("HIGH")
-  local pages, ctl = {}, {}
-  local function re(full) S:RefreshBiB(full ~= false) end
-  local function page(i)
-    local p = CreateFrame("Frame", nil, opts)
-    p:SetPoint("TOPLEFT", 18, -76); p:SetPoint("BOTTOMRIGHT", -18, 46)
-    pages[i] = p
-    return p
+  local function bags() S:RefreshBiB(true) end
+  local function bank() if S.RefreshBiBBank then S:RefreshBiBBank() end end
+  local function both() bags(); bank() end
+  local function pct(v) return string.format("%d%%", v * 100 + 0.5) end
+  local function px(v) return math.floor(v + 0.5) .. " px" end
+  local function val(k, d) return function() local v = cfg()[k]; if v == nil then return d end return v end end
+  local function put(k, after) return function(v) cfg()[k] = v; (after or bags)() end end
+
+  -- rows ---------------------------------------------------------------------------------------------
+  -- r.when: shown only while it's true; r.sync: brings it up to date
+  local function add(p, f, h, when, sync)
+    local r = { f = f, h = h, when = when, sync = sync }
+    p.rows[#p.rows + 1] = r
+    return r
   end
-  local tabs = UI:SubTabs(opts, { "Look", "Sorting", "Sections", "Show", "Behaviour", "Colours" }, function(i)
-    for j, p in ipairs(pages) do p:SetShown(i == j) end
-  end)
-  tabs:SetPoint("TOPLEFT", 16, -40); tabs:SetPoint("RIGHT", -16, 0)
+  local told = {}
+  local function oops(err)                                  -- (one bad row doesn't take the page with it, but it says so)
+    if D.fail then D.fail(err) end
+    err = tostring(err)
+    if told[err] then return end
+    told[err] = true
+    if geterrorhandler then geterrorhandler()(err) end
+  end
+  local function flow(p)
+    local y = 0
+    for _, r in ipairs(p.rows) do
+      local on = not r.when or r.when()
+      r.f:SetShown(on and true or false)
+      if on then
+        if r.sync then
+          local ok, err = pcall(r.sync)
+          if not ok then oops(err) end
+        end
+        r.y = y
+        r.f:ClearAllPoints(); r.f:SetPoint("TOPLEFT", p.frame, "TOPLEFT", 0, -y)
+        y = y + (type(r.h) == "function" and r.h() or r.h)
+      end
+    end
+    p.height = y
+    p.frame:SetHeight(math.max(1, y))
+  end
+  local function textOf(t) if type(t) == "function" then return t() end return t end
 
-  -- Look --------------------------------------------------------------
-  local p, y = page(1), 0
-  local function slider(pg, key, label, lo, hi, step, fmt)
-    local s = UI:Slider(pg, OPT_W - 40, label, lo, hi, step, cfg()[key], function(v) cfg()[key] = v; re() end, fmt)
-    s:SetPoint("TOPLEFT", 0, y); y = y - 28
-    ctl[#ctl + 1] = function() s:SetValue(cfg()[key]) end
+  -- a switch: the whole row can be clicked
+  local function tick(p, text, get, set, tip, when, off)
+    local b = CreateFrame("Button", nil, p.frame)
+    b:SetSize(IW, 24)
+    b.label = UI:Text(b, textOf(text)); b.label:SetPoint("LEFT", 0, 0); b.label:SetPoint("RIGHT", -44, 0); b.label:SetWordWrap(false)
+    local t = CreateFrame("Frame", nil, b); t:SetSize(34, 16); t:SetPoint("RIGHT", 0, 0)
+    t.bg = t:CreateTexture(nil, "BACKGROUND"); t.bg:SetAllPoints()
+    t.knob = t:CreateTexture(nil, "ARTWORK"); t.knob:SetSize(13, 12)
+    edgeLines(t)
+    local function paint()
+      local th, on = TH(), get() and true or false
+      local g, e, f, m = th.gold, th.edge, th.field, th.muted
+      b.on = on
+      if on then t.bg:SetColorTexture(g[1] * 0.35, g[2] * 0.35, g[3] * 0.35, 1) else t.bg:SetColorTexture(f[1], f[2], f[3], 1) end
+      local c = (on or b.hot) and g or e
+      setEdge(t, c[1], c[2], c[3], 1)
+      c = on and g or m
+      t.knob:SetColorTexture(c[1], c[2], c[3], 1)
+      t.knob:ClearAllPoints(); t.knob:SetPoint(on and "RIGHT" or "LEFT", on and -2 or 2, 0)
+    end
+    UI:Skin(b, paint)
+    if tip then UI:Tip(b, function() return textOf(text) end, tip) end
+    b:HookScript("OnEnter", function() b.hot = true; paint() end)
+    b:HookScript("OnLeave", function() b.hot = false; paint() end)
+    b:SetScript("OnClick", function()
+      if off and off() then return end
+      local on = not get()
+      if PlaySound and SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON then PlaySound(on and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF) end
+      set(on)
+      D.refresh()
+    end)
+    b.kind, b.click = "tick", function() b:GetScript("OnClick")(b) end
+    add(p, b, 26, when, function() b.label:SetText(textOf(text)); b:SetAlpha(off and off() and 0.4 or 1); paint() end).what = text
+    return b
+  end
+  local function select(p, text, opts, get, set, when, off)
+    local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 26)
+    f.label = UI:Text(f, textOf(text)); f.label:SetPoint("LEFT", 0, 0); f.label:SetWidth(IW - 226); f.label:SetWordWrap(false)
+    local d = UI:Dropdown(f, 220, opts, get(), function(v) set(v); D.refresh() end)
+    d:SetPoint("RIGHT", 0, 0)
+    add(p, f, 30, when, function()
+      f.label:SetText(textOf(text)); d:SetValue(get())
+      if off then local o = off() and true or false; d:SetEnabled(not o); f:SetAlpha(o and 0.5 or 1) end
+    end).what = text
+    return d
+  end
+  local function slide(p, text, lo, hi, step, get, set, fmt, when)
+    local s = UI:Slider(p.frame, IW, text, lo, hi, step, get(), set, fmt)
+    -- a slider that changes the bag's size would push the drawer, and itself, away from the mouse: it stays put meanwhile
+    s.slider:HookScript("OnMouseDown", function(_, b) if b == "LeftButton" then D.hold() end end)
+    s.slider:HookScript("OnMouseUp", function() D.release() end)
+    add(p, s, 26, when, function() s:SetValue(get()) end).what = text
     return s
   end
-  slider(p, "cols", "Slots per row", 4, 30, 1)
-  slider(p, "size", "Slot size", 24, 60, 1)
-  slider(p, "spacing", "Space between slots", 0, 12, 1)
-  slider(p, "gap", "Space between sections", 0, 30, 1)
-  slider(p, "pad", "Edge padding", 4, 24, 1)
-  slider(p, "scale", "Window scale", 0.6, 1.6, 0.05, function(v) return string.format("%d%%", v * 100 + 0.5) end)
-  y = y - 6
-  local function label(pg, text) local t = UI:Text(pg, text, "small"); t:SetPoint("TOPLEFT", 0, y - 4); return t end
-  label(p, "Background")
-  local bgDrop = UI:Dropdown(p, 200, {
-    { value = "theme", text = "Theme (matches the windows)" }, { value = "solid", text = "Solid colour" },
-    { value = "dark", text = "Dark dialog" }, { value = "dialog", text = "Dialog" }, { value = "tooltip", text = "Tooltip" },
-    { value = "marble", text = "Marble" }, { value = "rock", text = "Rock" },
-  }, cfg().bg, function(v) cfg().bg = v; re() end)
-  bgDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
-  ctl[#ctl + 1] = function() bgDrop:SetValue(cfg().bg) end
-  local sw1 = swatch(p, "Background colour (tints textures)", function() return cfg().bgColor end, function() re() end)
-  sw1:SetPoint("TOPLEFT", 136, y); y = y - 24
-  slider(p, "bgAlpha", "Background opacity", 0, 1, 0.05, function(v) return string.format("%d%%", v * 100 + 0.5) end)
-  local eTheme = UI:Check(p, "Border in the theme colour", cfg().edgeTheme, function(v) cfg().edgeTheme = v; re() end)
-  eTheme:SetPoint("TOPLEFT", 0, y); y = y - 24
-  local sw2 = swatch(p, "Border colour", function() return cfg().edgeColor end, function() cfg().edgeTheme = false; eTheme:SetChecked(false); re() end)
-  sw2:SetPoint("TOPLEFT", 136, y); y = y - 28
-  label(p, "Slots")
-  local slotDrop = UI:Dropdown(p, 200, {
-    { value = "theme", text = "Theme (matches the windows)" }, { value = "custom", text = "Custom colour" },
-    { value = "blizzard", text = "Game style" }, { value = "none", text = "No background" },
-  }, cfg().slot, function(v) cfg().slot = v; re() end)
-  slotDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
-  ctl[#ctl + 1] = function() slotDrop:SetValue(cfg().slot) end
-  local sw3 = swatch(p, "Slot colour", function() return cfg().slotColor end, function() cfg().slot = "custom"; slotDrop:SetValue("custom"); re() end)
-  sw3:SetPoint("TOPLEFT", 136, y); y = y - 24
-  slider(p, "slotAlpha", "Slot opacity", 0, 1, 0.05, function(v) return string.format("%d%%", v * 100 + 0.5) end)
-  local RN = { [0] = "Square", "Slight", "Soft", "Round", "Rounder", "Circle" }
-  slider(p, "round", "Slot roundness", 0, 5, 1, function(v) return RN[math.floor(v + 0.5)] or "" end)
-  local euiCb = UI:Check(p, "Match EllesmereUI's look (when EllesmereUI is on)", cfg().ellesmere ~= false, function(v)
-    cfg().ellesmere = v; if S.BiBRestyle then S.BiBRestyle() end
-  end, "With EllesmereUI running, every B.O.A.B. window uses its dark panel, its accent colour, its font and flat slots.")
-  euiCb:SetPoint("TOPLEFT", 0, y); y = y - 24
-  ctl[#ctl + 1] = function() euiCb:SetChecked(cfg().ellesmere ~= false) end
-  ctl[#ctl + 1] = function() sw1.Refresh(); sw2.Refresh(); sw3.Refresh(); eTheme:SetChecked(cfg().edgeTheme) end
-
-  -- Sorting -----------------------------------------------------------
-  p, y = page(2), 0
-  local dims = {}                          -- what does nothing while sorting is off
-  local onBox = UI:Check(p, "Sort my items", not cfg().noSort, function(v) cfg().noSort = not v; S.BiBOrderChanged(); opts.refresh() end,
-    "Off: arrange your items yourself by dragging them. Everything stays in the slot it has in your bags, free slots too - no sections, nothing moved to the end. Free slots shown as one with a count all show. Your sorting is kept for when you turn it back on. The bank has its own switch: the sort button in its window.")
-  onBox:SetPoint("TOPLEFT", 0, y); y = y - 24
-  local qBox = UI:Check(p, "Show a sort button by the search box", cfg().sortButton, function(v) cfg().sortButton = v; S.BiBOrderChanged() end, S.BiBSortButtonRow().tip)
-  qBox:SetPoint("TOPLEFT", 0, y); y = y - 26
-  ctl[#ctl + 1] = function() qBox:SetChecked(cfg().sortButton and true or false) end
-  label(p, "Sort by")
-  local typeBtn
-  local sortDrop = UI:Dropdown(p, 200, SORTS, cfg().sort, function(v) cfg().sort = v; cfg().noSort = false; re(); opts.refresh() end)
-  sortDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
-  typeBtn = UI:Button(p, "Type order...", 130, 22, function() S:ShowBiBTypeOrder() end,
-    "Drag the kinds of items into your own order (when sorting by Type), and pick kinds to keep at the bottom of the bag.")
-  typeBtn:SetPoint("TOPLEFT", 136, y); y = y - 30
-  ctl[#ctl + 1] = function() sortDrop:SetValue(cfg().sort); typeBtn:SetText(cfg().sort == "type" and "Type order..." or "Keep at bottom...") end
-  local function check(pg, key, text, tip, after)
-    local cb = UI:Check(pg, text, cfg()[key], function(v) cfg()[key] = v; if after then after(v); opts.refresh() end; re() end, tip)
-    cb:SetPoint("TOPLEFT", 0, y); y = y - 24
-    ctl[#ctl + 1] = function() cb:SetChecked(cfg()[key]) end
-    return cb
-  end
-  dims[1], dims[2] = typeBtn, check(p, "desc", "Reverse the order")
-  local groupBox = check(p, "group", "Group into sections", "Equipment, consumables, trade goods, junk... each in its own section.", function(v) if v then cfg().split, cfg().noSort = false, false end end)
-  ctl[#ctl] = function() groupBox:SetChecked(cfg().group and not cfg().noSort) end
-  check(p, "split", "One section per bag instead", nil, function(v) if v then cfg().group = false end end)
-  check(p, "flow", "Small sections side by side", "Packs little sections next to each other instead of one per row.")
-  label(p, "Section names")
-  local function nameMode() return cfg().headers == false and "hide" or cfg().headerFade and "hover" or "show" end
-  local nameDrop = UI:Dropdown(p, 200, {
-    { value = "show", text = "Always show them" }, { value = "hover", text = "Fade in on mouse-over" }, { value = "hide", text = "Hide them" },
-  }, nameMode(), function(v) cfg().headers, cfg().headerFade = v ~= "hide", v == "hover"; re(); if S.RefreshBiBBank then S:RefreshBiBBank() end end)
-  nameDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
-  ctl[#ctl + 1] = function() nameDrop:SetValue(nameMode()) end
-  dims[3] = check(p, "newFirst", "New items in their own section, first")
-  dims[4] = check(p, "junkLast", "Junk always last")
-  label(p, "Free slots")
-  local emptyDrop = UI:Dropdown(p, 200, {
-    { value = "one", text = "One slot with a count" }, { value = "all", text = "Show every free slot" }, { value = "none", text = "Hide them" },
-  }, cfg().empty, function(v) cfg().empty = v; re() end)
-  emptyDrop:SetPoint("TOPLEFT", 136, y); y = y - 32
-  ctl[#ctl + 1] = function() emptyDrop:SetValue(cfg().empty) end
-  label(p, "Free slots go in")
-  local freeBtn = UI:Button(p, "A section of their own", 200, 22, function(self) CS.freeMenu(self) end,
-    "Show your free slots at the end of another section instead of in one of their own (when your bags are grouped into sections).")
-  freeBtn:SetPoint("TOPLEFT", 136, y); y = y - 32
-  dims[5] = freeBtn
-  ctl[#ctl + 1] = function()
-    local off = cfg().noSort and true or false
-    onBox:SetChecked(not off)
-    for _, f in ipairs(dims) do f:SetAlpha(off and 0.4 or 1) end
-  end
-  ctl[#ctl]()
-  ctl[#ctl + 1] = function() local to = S.BiBFreeIn(); freeBtn:SetText(to and CAT_NAME[to] or "A section of their own") end
-  ctl[#ctl]()
-  check(p, "reagentSplit", "Reagent bag in its own box with a border", "Keeps the reagent bag's slots apart from your other bags, inside a coloured border.")
-  local sw4 = swatch(p, "Reagent box colour", function() return cfg().reagentColor end, function() re() end)
-  sw4:SetPoint("TOPLEFT", 26, y); y = y - 24
-  ctl[#ctl + 1] = function() sw4.Refresh() end
-  -- Sections ----------------------------------------------------------
-  p, y = page(3), 0
-  label(p, "Sections used")
-  y = y - 20
-  local x0 = 0
-  for i, cat in ipairs(CATS) do
-    if cat.id ~= "misc" then
-      local cb = UI:Check(p, cat.name, cfg().cats[cat.id] ~= false, function(v) if v then cfg().cats[cat.id] = nil else cfg().cats[cat.id] = false end; re() end,
-        (cat.tip or cat.name) .. " Untick to put these under Everything else.")
-      cb:SetPoint("TOPLEFT", x0, y)
-      ctl[#ctl + 1] = function() cb:SetChecked(cfg().cats[cat.id] ~= false) end
-      if x0 == 0 then x0 = 215 else x0 = 0; y = y - 22 end
-    end
-  end
-  if x0 ~= 0 then y = y - 22 end
-  y = y - 8
-  y = y - 4
-  label(p, "Section order"); y = y - 20
-  local secNote = UI:Text(p, "|cff888888Top to bottom - the arrows move a section, Top / Bottom send it straight there.|r", "small")
-  secNote:SetPoint("TOPLEFT", 0, y); y = y - 18
-  local secRows = {}
-  local LIST_H = 252                       -- 12 rows; your own sections make it scroll
-  local secScroll, secChild = UI:Scroll(p, OPT_W - 36, LIST_H)
-  secScroll:SetPoint("TOPLEFT", 0, y)
-  local function drawOrder()
-    local ord = S.BiBOrder()
-    for i, id in ipairs(ord) do
-      local row = secRows[i]
-      if not row then
-        row = CreateFrame("Frame", nil, secChild); row:SetSize(410, 20)
-        row:SetPoint("TOPLEFT", 0, -(i - 1) * 21)
-        row.n = UI:Text(row, "", "small"); row.n:SetPoint("LEFT", 4, 0); row.n:SetWidth(172); row.n:SetWordWrap(false)
-        local function mk(txt, x, fn, tip) local b = UI:Button(row, txt, txt:len() > 2 and 56 or 26, 18, fn, tip); b:SetPoint("LEFT", x, 0); return b end
-        row.up = mk("^", 180, function() S.BiBMoveSection(row.id, -1) end, "Move up")
-        row.down = mk("v", 210, function() S.BiBMoveSection(row.id, 1) end, "Move down")
-        row.top = mk("Top", 244, function() S.BiBMoveSection(row.id, "top") end, "First in the window")
-        row.bot = mk("Bottom", 304, function() S.BiBMoveSection(row.id, "bottom") end, "Last in the window")
-        row.more = UI:Button(row, "Edit", 44, 18, function(self)
-          if row.id == "empty" then CS.freeMenu(self) else CS.menu(self, CS.byId(row.id)) end
-        end); row.more:SetPoint("LEFT", 364, 0)
-        secRows[i] = row
-      end
-      row.id = id
-      local x = CS.byId(id)
-      local joined = id == "empty" and S.BiBFreeIn() or nil
-      row.n:SetText(i .. ".  " .. (x and CS.label(x) or CAT_NAME[id] or id) .. (joined and (" |cff888888in " .. (CAT_NAME[joined] or joined) .. "|r") or ""))
-      row.up:SetEnabled(i > 1 and not joined); row.down:SetEnabled(i < #ord and not joined)
-      row.top:SetEnabled(not joined); row.bot:SetEnabled(not joined)
-      row.more:SetText(id == "empty" and "Join" or "Edit"); row.more:SetShown(x ~= nil or id == "empty")
-      row:Show()
-    end
-    for i = #ord + 1, #secRows do secRows[i]:Hide() end
-    secChild:SetHeight(#ord * 21)
-  end
-  drawOrder()
-  ctl[#ctl + 1] = drawOrder
-  y = y - LIST_H - 6
-  local resetOrd = UI:Button(p, "Default order", 110, 20, function() cfg().order = nil; S.BiBOrderChanged() end)
-  resetOrd:SetPoint("TOPLEFT", 0, y)
-  local newSec = UI:Button(p, "New section...", 120, 20, function() CS.create() end,
-    "Make a section of your own and give it a name. Then drag items onto it, or let it fill by itself.")
-  newSec:SetPoint("LEFT", resetOrd, "RIGHT", 8, 0); y = y - 26
-
-  -- Show --------------------------------------------------------------
-  p, y = page(4), 0
-  check(p, "search", "Search box")
-  check(p, "bagBar", "Your bags along the top", "Hover a bag to light up its slots, click it to see only that bag.")
-  check(p, "quality", "Quality colour around items")
-  check(p, "ilvl", "Item level on gear")
-  check(p, "junk", "Coin on junk")
-  check(p, "newGlow", "Glow on new items")
-  check(p, "markBad", "Items you can't use in red", "Food, recipes, gear... your level, class or skill doesn't allow.", function() if S.RefreshBiBBank then S:RefreshBiBBank() end end)
-  check(p, "markKnown", "Recipes you already know in red too", nil, function() if S.RefreshBiBBank then S:RefreshBiBBank() end end)
-  check(p, "questMark", "Mark quest items (! = starts a quest)")
-  check(p, "cool", "Cooldowns on items")
-  check(p, "free", "Free slots count")
-  check(p, "gold", "Your gold")
-  y = y - 6
-  label(p, "Hearthstone button")
-  local hearthDrop = UI:Dropdown(p, 270, {
-    { value = "bar", text = "On the active bar" }, { value = "title", text = "Small button in the title bar" },
-    { value = "foot", text = "Home button at the bottom" }, { value = "tile", text = "Big tile above your items" },
-    { value = "off", text = "None - a normal slot" },
-  }, S.BiBHearth.mode(), function(v) cfg().hearth = v; re(); S.BiBHearth.floatDraw() end)
-  hearthDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
-  ctl[#ctl + 1] = function() hearthDrop:SetValue(S.BiBHearth.mode()) end
-  label(p, "Active bar timers")
-  local timeDrop = UI:Dropdown(p, 270, {
-    { value = "strip", text = "Buff time under the icon" }, { value = "one", text = "One number at a time" },
-    { value = "wide", text = "Wide - both times beside the icon" },
-  }, S.BiBHearth.timers(), function(v) cfg().barTimers = v; re(); S.BiBHearth.floatDraw() end)
-  timeDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
-  ctl[#ctl + 1] = function() timeDrop:SetValue(S.BiBHearth.timers()) end
-  local barBtn = UI:Button(p, "Set up the active bar...", 170, 22, function() S.BiBHearth.setup() end,
-    "Choose what's on the bar at the top of your bags: potions, flasks, food, trinkets... with how many you have, their cooldown and their buff.")
-  barBtn:SetPoint("TOPLEFT", 136, y); y = y - 28
-  check(p, "barFloat", "Show the active bar on the screen too", "It stays there with your bags closed, and works in a fight. Move it by the grip at its left end or in EllesmereUI's Unlock Mode, and drag its corner to resize it.",
-    function() S.BiBHearth.floatDraw() end)
-
-  -- Behaviour ---------------------------------------------------------
-  p, y = page(5), 0
-  ctl.on = UI:Check(p, "Use B.O.A.B. for my bags", cfg().on, function(v) S:SetBiBOn(v) end,
-    "B.O.A.B. opens instead of the game's bags - B, Shift-B, the bag buttons, vendors, mail, the bank.")
-  ctl.on:SetPoint("TOPLEFT", 0, y); y = y - 30
-  ctl[#ctl + 1] = function() ctl.on:SetChecked(cfg().on) end
-  label(p, "Open B.O.A.B. by itself at"); y = y - 22
-  check(p, "openVendor", "  Vendors")
-  check(p, "openMail", "  The mailbox")
-  check(p, "openBank", "  The bank")
-  check(p, "openAH", "  The auction house")
-  check(p, "openTrade", "  Trading with a player")
-  y = y - 6
-  check(p, "autoJunk", "Sell junk by itself at vendors")
-  check(p, "hold", "Don't reshuffle while B.O.A.B. is open", "Items keep their spot until you close and open B.O.A.B. again - nothing jumps around under your mouse.")
-  check(p, "lock", "Lock the window in place")
-  check(p, "bankWindow", "Use B.O.A.B.'s bank window at the banker", "The banker opens B.O.A.B.'s bank window (with your boxes, tabs and sorting) instead of the game's bank. Its \"Game's bank\" button brings the game's window back for one visit (to buy bag slots, say).", function() if S.BiBApplyBankTakeover then S.BiBApplyBankTakeover() end end)
-  check(p, "bankMemory", "Remember my bank (see it from anywhere)", "Each time you open the bank B.O.A.B. keeps a copy, so the bank button / /ccenter bank shows it wherever you are - your other characters' banks too.")
-  local share
-  share = UI:Check(p, "Same set-up on all my characters", cfg().shareAll and true or false, function(v)
-    if not v then S.BiBSetShare(false) return end
-    share:SetChecked(false)                                -- (until you say yes)
-    UI:Confirm("Use this character's set-up on all your characters?\n\nYour sections, active bar, bank boxes and bank sorting, tracked items and currencies become the same everywhere. What your other characters have now stays saved and comes back when you turn this off.",
-      function() S.BiBSetShare(true); opts.refresh() end, "Share it")
-  end, "Your sections, active bar, bank boxes and bank sorting, tracked items and currencies are the same on every character. Off: each character has its own. (Look and sorting are always shared.)")
-  share:SetPoint("TOPLEFT", 0, y); y = y - 24
-  ctl[#ctl + 1] = function() share:SetChecked(cfg().shareAll and true or false) end
-  y = y - 8
-  local reset = UI:Button(p, "Reset look and sorting", 170, 22, function()
-    UI:Confirm("Put every B.O.A.B. look and sorting option back to how it started?", function()
-      local c = cfg()
-      for k, v in pairs(DEF) do if k ~= "on" and k ~= "bankMemory" and k ~= "bankWindow" and not k:find("^open") then c[k] = copy(v) end end
-      rebuildTypeRank(); S.BiBRestyle(); opts.refresh()
-    end, "Reset")
-  end)
-  reset:SetPoint("TOPLEFT", 0, y)
-
-  -- Colours -----------------------------------------------------------
-  p, y = page(6), 0
-  local colNote = UI:Text(p, "|cff888888Click a colour to change it. The slider makes it darker or brighter.|r", "small"); colNote:SetPoint("TOPLEFT", 0, y); y = y - 22
-  for _, it in ipairs({ { "new", "New items (glow)" }, { "bad", "Can't be used" }, { "quest", "Quest items" }, { "quality", "Quality borders", true },
-    { "up", "Buff running" }, { "low", "Buff running out" }, { "off", "Buff missing" }, { "cd", "Cooldown" }, { "border", "Active bar border" }, { "alert", "Buff alert glow", true } }) do
-    local k = it[1]
+  -- a colour, and how strong it is
+  local function colour(p, k, text, bare, when)
+    local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 24)
     local box
-    if not it[3] then
-      box = swatch(p, "", function() return COL.base(k) end, function() end)
+    if not bare then
+      box = CreateFrame("Button", nil, f); box:SetSize(28, 18); box:SetPoint("LEFT", 0, 0)
+      box.t = box:CreateTexture(nil, "ARTWORK"); box.t:SetAllPoints(); edgeLines(box)
       box:SetScript("OnClick", function()
         local x = COL.base(k)
         local t = { x[1], x[2], x[3] }                       -- (a copy: the usual colours stay as they are)
-        COL.pick(t, function() COL.set(k, t); box.Refresh(); COL.changed() end)
+        COL.pick(t, function() COL.set(k, t); COL.changed(); D.refresh() end)
       end)
-      box:SetSize(30, 20); box:SetPoint("TOPLEFT", 0, y - 1)
+      UI:Tip(box, text, "Click to pick another colour. The slider makes it darker or brighter.")
     end
-    local s = UI:Slider(p, OPT_W - 78, it[2], 0.2, 2, 0.05, COL.bright(k), function(v) COL.set(k, nil, v); COL.changed() end, function(v) return string.format("%d%%", v * 100 + 0.5) end)
-    s:SetPoint("TOPLEFT", 38, y); y = y - 28
-    ctl[#ctl + 1] = function() s:SetValue(COL.bright(k)); if box then box.Refresh() end end
+    local s = UI:Slider(f, IW - 38, text, 0.2, 2, 0.05, COL.bright(k), function(v) COL.set(k, nil, v); COL.changed() end, pct)
+    s:SetPoint("LEFT", 38, 0)
+    add(p, f, 27, when, function()
+      s:SetValue(COL.bright(k))
+      if box then local c, e = COL.base(k), TH().edge; box.t:SetColorTexture(c[1], c[2], c[3], 1); setEdge(box, e[1], e[2], e[3], 1) end
+    end)
   end
-  y = y - 6
-  label(p, "New items' glow")
-  local ngDrop = UI:Dropdown(p, 230, S.BiBHearth.glowStyles, cfg().newGlowStyle or "full", function(v) cfg().newGlowStyle = v; COL.changed() end)
-  ngDrop:SetPoint("TOPLEFT", 136, y); y = y - 34
-  ctl[#ctl + 1] = function() ngDrop:SetValue(cfg().newGlowStyle or "full") end
-  local colReset = UI:Button(p, "Usual colours", 130, 22, function() cfg().colors, cfg().bright = {}, {}; COL.changed(); opts.refresh() end)
-  colReset:SetPoint("TOPLEFT", 0, y)
+  local function swatch(p, text, get, after, when)
+    local b = CreateFrame("Button", nil, p.frame); b:SetSize(IW, 24)
+    b.label = UI:Text(b, text); b.label:SetPoint("LEFT", 0, 0)
+    local x = CreateFrame("Frame", nil, b); x:SetSize(34, 18); x:SetPoint("RIGHT", 0, 0)
+    x.t = x:CreateTexture(nil, "ARTWORK"); x.t:SetAllPoints(); edgeLines(x)
+    b:SetScript("OnClick", function() COL.pick(get(), function() after(); D.refresh() end) end)
+    add(p, b, 26, when, function() local c, e = get(), TH().edge; x.t:SetColorTexture(c[1], c[2], c[3], 1); setEdge(x, e[1], e[2], e[3], 1) end)
+  end
+  local function head(p, text, when)
+    local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 24)
+    f.label = UI:Text(f, text); f.label:SetPoint("BOTTOMLEFT", 0, 5)
+    UI:Skin(f.label, function(self) local g = TH().gold; self:SetTextColor(g[1], g[2], g[3]) end)
+    local l = UI:Line(f, IW); l:SetPoint("BOTTOMLEFT", 0, 0)
+    p.marks[text] = add(p, f, 30, when)
+  end
+  local function note(p, text, h, when)
+    local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, h)
+    local t = UI:Text(f, "|cff888888" .. text .. "|r", "small"); t:SetPoint("TOPLEFT", 0, -2); t:SetWidth(IW)
+    add(p, f, h, when)
+  end
+  -- list = { { text, width, func(self, btn), tip }, ... }
+  local function buttons(p, list, when)
+    local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 24)
+    local prev
+    for _, x in ipairs(list) do
+      local b = UI:Button(f, x[1], x[2], 22, x[3], x[4])
+      if prev then b:SetPoint("LEFT", prev, "RIGHT", 8, 0) else b:SetPoint("LEFT", 0, 0) end
+      prev = b
+    end
+    add(p, f, 32, when)
+  end
+  -- one of a few, all in view
+  local function choice(p, text, list, get, set, when)
+    local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 26); f.btns = {}
+    if text then local t = UI:Text(f, text); t:SetPoint("LEFT", 0, 0) end
+    local prev
+    for i = #list, 1, -1 do
+      local o = list[i]
+      local b = UI:Button(f, o.text, o.w, 22, function() set(o.value); D.refresh() end, o.tip)
+      if prev then b:SetPoint("RIGHT", prev, "LEFT", -6, 0) else b:SetPoint("RIGHT", 0, 0) end
+      b.value, prev, f.btns[i] = o.value, b, b
+    end
+    add(p, f, 32, when, function()
+      local v = get()
+      for _, b in ipairs(f.btns) do b.primary = b.value == v; b:Paint() end
+    end).what = text
+    return f
+  end
 
-  opts.refresh = function() for _, f in ipairs(ctl) do pcall(f) end end
-  S.BiBOptionsRefresh = function() if opts:IsShown() then opts.refresh() end end
-  local foot = UI:Text(opts, "|cff888888Changes show straight away.|r", "small")
-  foot:SetPoint("BOTTOMLEFT", 18, 16)
-  local openB = UI:Button(opts, "Open my bags", 120, 22, function() S:ShowBiB() end)
-  openB:SetPoint("BOTTOMRIGHT", -16, 12)
-  opts:HookScript("OnShow", function() opts.refresh() end)
-  opts.tabs = tabs
-  tabs:Select(tab or 1)
-  opts:Show(); opts:Raise()
+  -- layout: sections / one box per bag / one grid
+  function D.layout() local c = cfg(); return c.split and "bag" or c.group and "sections" or "none" end
+  function D.setLayout(v) local c = cfg(); c.split, c.group, c.groupWas = v == "bag", v == "sections", nil; S.BiBOrderChanged() end
+  D.LAYOUTS = { { value = "sections", text = "Sections", w = 76, tip = "Equipment, consumables, trade goods, junk... each in its own section." },
+    { value = "bag", text = "One box per bag", w = 116, tip = "Each of your bags in a box of its own." },
+    { value = "none", text = "One grid", w = 72, tip = "Everything together." } }
+  D.FREE = { { value = "one", text = "One slot with a count" }, { value = "all", text = "Show every free slot" }, { value = "none", text = "Hide them" } }
+  D.SELF_TIP = "On: your items stay where you drag them, in any layout, and Sort by waits. Off: B.O.A.B. sorts what you see. It never moves your items either way."
+
+  -- the pages ----------------------------------------------------------------------------------------
+  local make = {}
+  local function bankGroup() return S.BiBBankHow((S.BiBBankView())).group end
+  local function inSections() return D.layout() == "sections" or bankGroup() == "sections" end       -- (the bank uses the same ones)
+  local function named() return D.layout() ~= "none" or bankGroup() ~= "none" end
+
+  -- the sections, top to bottom: tick to use, arrows to move
+  local function sectionList(p)
+    local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 24)
+    local rows, n = {}, 0
+    local function line(i)
+      local row = CreateFrame("Frame", nil, f)
+      row:SetSize(IW, 24); row:SetPoint("TOPLEFT", 0, -(i - 1) * 24)
+      row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints(); row.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.03 or 0.06)
+      row.n = UI:Text(row, ""); row.n:SetPoint("LEFT", 30, 0); row.n:SetPoint("RIGHT", -114, 0); row.n:SetWordWrap(false)
+      row.use = UI:Check(row, "", false, function(v)
+        local c = cfg()
+        if row.id == "empty" then
+          if not v then c.emptyWas = c.empty end
+          c.empty = v and (c.emptyWas ~= "none" and c.emptyWas or "one") or "none"
+        else c.cats[row.id] = v or false; if v then c.cats[row.id] = nil end end
+        S.BiBOrderChanged()
+      end)
+      row.use:SetPoint("LEFT", 5, 0)
+      UI:Tip(row.use, function() return CAT_NAME[row.id] or "" end, function()
+        if row.id == "empty" then return "Untick to hide your free slots." end
+        local tip = ""
+        for _, cat in ipairs(CATS) do if cat.id == row.id then tip = (cat.tip or cat.name) .. " " end end
+        return tip .. "Untick to put these with the others."
+      end)
+      row.more = UI:Button(row, "Edit", 48, 18, function(self)
+        if row.id == "empty" then CS.freeMenu(self) else CS.menu(self, CS.byId(row.id)) end
+      end)
+      row.more:SetPoint("RIGHT", -60, 0)
+      row.up = UI:Button(row, "^", 26, 18, function(_, b) S.BiBMoveSection(row.id, b == "RightButton" and "top" or -1) end, "Move up. Right-click: straight to the top.")
+      row.up:SetPoint("RIGHT", -31, 0)
+      row.down = UI:Button(row, "v", 26, 18, function(_, b) S.BiBMoveSection(row.id, b == "RightButton" and "bottom" or 1) end, "Move down. Right-click: straight to the bottom.")
+      row.down:SetPoint("RIGHT", -3, 0)
+      return row
+    end
+    D.secRows = rows
+    add(p, f, function() return n * 24 + 8 end, inSections, function()
+      local c, ord = cfg(), S.BiBOrder()
+      n = #ord
+      for i, id in ipairs(ord) do
+        local row = rows[i] or line(i)
+        rows[i], row.id = row, id
+        local x = CS.byId(id)
+        local name = x and CS.label(x) or CAT_NAME[id] or id
+        if id == "class" then
+          local _, cname = myClass()
+          local col = classColor()
+          if cname and col then name = string.format("|cff%02x%02x%02x%s items|r", math.floor(col[1] * 255), math.floor(col[2] * 255), math.floor(col[3] * 255), cname) end
+        end
+        local joined = id == "empty" and S.BiBFreeIn() or nil
+        if joined then name = name .. " |cff888888in " .. (CAT_NAME[joined] or joined) .. "|r" end
+        row.n:SetText(name)
+        row.use:SetShown(not x and id ~= "misc")               -- (your own ones and Everything else are always there)
+        local on = x ~= nil or id == "misc" or (id == "empty" and c.empty ~= "none") or (id ~= "empty" and c.cats[id] ~= false)
+        row.use:SetChecked(on); row.n:SetAlpha(on and 1 or 0.5)
+        row.more:SetText(id == "empty" and "Join" or "Edit"); row.more:SetShown(x ~= nil or id == "empty")
+        row.up:SetEnabled(i > 1 and not joined); row.down:SetEnabled(i < #ord and not joined)
+        row:Show()
+      end
+      for i = #ord + 1, #rows do rows[i]:Hide() end
+      f:SetHeight(math.max(1, n * 24))
+    end)
+  end
+  function make.Layout(p)
+    choice(p, "Layout", D.LAYOUTS, D.layout, D.setLayout)
+    note(p, "Your bank uses these sections:", 18, function() return D.layout() ~= "sections" and bankGroup() == "sections" end)
+    sectionList(p)
+    buttons(p, { { "New section...", 120, function() CS.create() end, "Make a section of your own and give it a name. Then drag items onto it, or let it fill by itself." },
+      { "Default order", 110, function() cfg().order = nil; S.BiBOrderChanged() end } }, inSections)
+    select(p, "Section names", { { value = "show", text = "Always show them" }, { value = "hover", text = "Fade in on mouse-over" }, { value = "hide", text = "Hide them" } },
+      function() return cfg().headers == false and "hide" or cfg().headerFade and "hover" or "show" end,
+      function(v) cfg().headers, cfg().headerFade = v ~= "hide", v == "hover"; both() end, named)
+    select(p, "Free slots", D.FREE, val("empty"), put("empty"))
+    tick(p, "Small sections side by side", val("flow"), put("flow"), "Packs little sections next to each other instead of one per row.", function() return D.layout() ~= "none" end)
+    tick(p, "Reagent bag in its own box", val("reagentSplit"), put("reagentSplit"), "Keeps the reagent bag's slots apart from your other bags, inside a coloured border.")
+    swatch(p, "Colour of the reagent box", val("reagentColor"), bags, val("reagentSplit"))
+    head(p, "More sorting")
+    tick(p, "Reverse the order", val("desc"), put("desc"), nil, nil, val("noSort"))
+    tick(p, "Keep items in place while open", val("hold"), put("hold"), "Items keep their spot until you close and open your bags again - nothing jumps around under your mouse.")
+    buttons(p, { { "Order of item types...", 160, function() S:ShowBiBTypeOrder() end, "Drag the kinds of items into your own order (when sorting by Type), and pick kinds to keep at the bottom." } })
+  end
+
+  local ROUND = HS.lists.round
+  local function own1() local c = cfg(); if c.ownStyle ~= nil then return c.ownStyle end return c.ellesmere == false or c.bg ~= "theme" or c.slot ~= "theme" or c.edgeTheme == false end
+  D.ownStyle = own1
+  local LOOK = { "bg", "slot", "edgeTheme", "ellesmere" }
+  function D.setStyle(on)
+    local c = cfg()
+    if on == own1() then return end
+    if on then
+      local was = type(c.ownLook) == "table" and c.ownLook or { bg = "solid", slot = "custom", edgeTheme = false, ellesmere = c.ellesmere }
+      for _, k in ipairs(LOOK) do if was[k] ~= nil then c[k] = was[k] end end
+    else
+      c.ownLook = {}
+      for _, k in ipairs(LOOK) do c.ownLook[k] = c[k] end
+      c.bg, c.slot, c.edgeTheme, c.ellesmere = "theme", "theme", true, true
+    end
+    c.ownStyle = on
+    S.BiBRestyle()
+  end
+  function make.Look(p)
+    slide(p, "Slot size", 24, 60, 1, val("size"), put("size", both), px)
+    -- a window you sized yourself: its width is what decides, so that changes
+    slide(p, "Slots per row", 4, 30, 1, function()
+      local c = cfg()
+      local w = type(c.bagSize) == "table" and tonumber(c.bagSize[1])
+      return w and math.max(4, math.min(30, math.floor((w - c.pad * 2 + c.spacing) / (c.size + c.spacing)))) or c.cols
+    end, function(v)
+      local c = cfg()
+      c.cols = v
+      if type(c.bagSize) == "table" and tonumber(c.bagSize[1]) then c.bagSize[1] = math.max(200, v * (c.size + c.spacing) - c.spacing + c.pad * 2) end
+      both()
+    end)
+    slide(p, "Window size", 0.6, 1.6, 0.05, val("scale"), put("scale"), pct)
+    slide(p, "Slot corners", 0, 5, 1, val("round"), put("round", both), function(v) return ROUND[math.floor(v + 0.5)] or "" end)
+    head(p, "Colours")
+    choice(p, nil, { { value = false, text = "Match my UI", w = 194, tip = "Follows EllesmereUI when that's on, and the theme without it." }, { value = true, text = "My own colours", w = 194, tip = "Pick the background, border and slots yourself." } }, own1, D.setStyle)
+    select(p, "Background", { { value = "theme", text = "Theme" }, { value = "solid", text = "Solid colour" }, { value = "dark", text = "Dark dialog" }, { value = "dialog", text = "Dialog" },
+      { value = "tooltip", text = "Tooltip" }, { value = "marble", text = "Marble" }, { value = "rock", text = "Rock" } }, val("bg"), put("bg"), own1)
+    swatch(p, "Background colour (tints textures)", val("bgColor"), bags, own1)
+    tick(p, "Border in the theme colour", val("edgeTheme"), put("edgeTheme"), nil, own1)
+    swatch(p, "Border colour", val("edgeColor"), function() cfg().edgeTheme = false; bags() end, own1)
+    select(p, "Slots", { { value = "theme", text = "Theme" }, { value = "custom", text = "Custom colour" }, { value = "blizzard", text = "Game style" }, { value = "none", text = "No background" } },
+      val("slot"), put("slot", both), own1)
+    swatch(p, "Slot colour", val("slotColor"), function() cfg().slot = "custom"; both() end, own1)
+    tick(p, "EllesmereUI's look for the windows", function() return cfg().ellesmere ~= false end, function(v) cfg().ellesmere = v; S.BiBRestyle() end,
+      "Its dark panel, accent colour, font and flat slots.", function() return own1() and rawget(_G, "EllesmereUI") ~= nil end)
+    slide(p, "Background opacity", 0, 1, 0.05, val("bgAlpha"), put("bgAlpha"), pct)
+    slide(p, "Slot opacity", 0, 1, 0.05, val("slotAlpha"), put("slotAlpha", both), pct)
+    head(p, "Spacing")
+    slide(p, "Between slots", 0, 12, 1, val("spacing"), put("spacing", both), px)
+    slide(p, "Between sections", 0, 30, 1, val("gap"), put("gap", both), px)
+    slide(p, "Around the edge", 4, 24, 1, val("pad"), put("pad", both), px)
+  end
+
+  local function usual(keys)
+    return function()
+      local c = cfg()
+      for _, k in ipairs(keys) do if type(c.colors) == "table" then c.colors[k] = nil end; if type(c.bright) == "table" then c.bright[k] = nil end end
+      COL.changed(); D.refresh()
+    end
+  end
+  function make.Marks(p)
+    tick(p, "Quality border", val("quality"), put("quality", both))
+    tick(p, "New items glow", val("newGlow"), put("newGlow"))
+    tick(p, "Red on what I can't use", val("markBad"), put("markBad", both), "Food, recipes, gear... your level, class or skill doesn't allow.")
+    tick(p, "Red on recipes I know", val("markKnown"), put("markKnown", both))
+    tick(p, "Quest items", val("questMark"), put("questMark"), "A mark on quest items (! = it starts a quest).")
+    tick(p, "Coin on junk", val("junk"), put("junk", both))
+    tick(p, "Item level on gear", val("ilvl"), put("ilvl", both))
+    tick(p, "Cooldowns", val("cool"), put("cool"))
+    head(p, "Colour and strength")
+    colour(p, "quality", "Quality border", true, val("quality"))
+    colour(p, "new", "New items", nil, val("newGlow"))
+    colour(p, "bad", "Can't use", nil, function() return cfg().markBad or cfg().markKnown end)
+    colour(p, "quest", "Quest items", nil, val("questMark"))
+    select(p, "New items' glow", HS.lists.styles, val("newGlowStyle", "full"), put("newGlowStyle", COL.changed), val("newGlow"))
+    buttons(p, { { "Usual colours", 120, usual({ "quality", "new", "bad", "quest" }) } })
+  end
+
+  function make.Window(p)
+    tick(p, "Search box", val("search"), put("search"))
+    tick(p, "My bags along the top", val("bagBar"), function(v) cfg().bagBar = v; if not v then onlyBag = nil end; bags() end, "Hover a bag to light up its slots, click it to see only that bag.")
+    tick(p, "Free slots count", val("free"), put("free"))
+    tick(p, "Gold", val("gold"), put("gold"))
+    tick(p, "Lock the windows in place", val("lock"), put("lock"), "Your bags and your bank can't be moved or resized.")
+    buttons(p, { { "Currencies to show...", 160, function(self) if S.BiBCurrencyMenu then S.BiBCurrencyMenu(self) end end, "Pick currencies to show along the bottom, next to your gold." },
+      { "Fit the window to my bags", 180, function() if not combat() then cfg().bagSize = nil; bags(); D.refresh() end end, "Forget the size you dragged it to." } })
+  end
+
+  -- the active bar's items
+  local function itemList(p)
+    local f = CreateFrame("Button", nil, p.frame); f:SetSize(IW, 26)
+    f:RegisterForClicks("LeftButtonUp")
+    f:SetScript("OnReceiveDrag", function() HS.drop() end); f:SetScript("OnClick", function() HS.drop() end)
+    f.none = UI:Text(f, "|cff888888Nothing here yet - the bar just holds your hearthstone.|r", "small"); f.none:SetPoint("LEFT", 0, 0)
+    local rows, n = {}, 0
+    local function line(i)
+      local row = CreateFrame("Button", nil, f)
+      row:SetSize(IW, 24); row:SetPoint("TOPLEFT", 0, -(i - 1) * 26)
+      row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(20, 20); row.icon:SetPoint("LEFT", 0, 0); row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+      row.n = UI:Text(row, "", "small"); row.n:SetPoint("LEFT", 27, 0); row.n:SetPoint("RIGHT", -182, 0); row.n:SetWordWrap(false)
+      row.warn = UI:Check(row, "Buff alert", false, function(v)
+        local _, e = HS.find(row.id)
+        if e then e.warn = v; HS.changed() end
+      end, "Show OFF while the buff this item gives is missing. How it looks, where and when: Buff alerts, below.")
+      row.warn:SetPoint("LEFT", IW - 178, 0)
+      row.up = UI:Button(row, "^", 24, 18, function() HS.move(row.id, -1) end, "Move left"); row.up:SetPoint("RIGHT", -54, 0)
+      row.down = UI:Button(row, "v", 24, 18, function() HS.move(row.id, 1) end, "Move right"); row.down:SetPoint("RIGHT", -28, 0)
+      row.x = UI:Button(row, "X", 24, 18, function() HS.remove(row.id) end, "Take it off the bar"); row.x:SetPoint("RIGHT", 0, 0)
+      row:SetScript("OnReceiveDrag", function() HS.drop() end); row:SetScript("OnClick", function() HS.drop() end)
+      return row
+    end
+    D.barRows = rows
+    add(p, f, function() return math.max(1, n) * 26 + 4 end, nil, function()
+      local l = HS.list()
+      n = #l
+      for i, e in ipairs(l) do
+        local row = rows[i] or line(i)
+        rows[i], row.id = row, e.id
+        local ok, icon = pcall(function() return C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(e.id) end)
+        row.icon:SetTexture(ok and icon or QMARK)
+        row.n:SetText((GII and GII(e.id)) or ("Item " .. e.id))
+        row.up:SetEnabled(i > 1); row.down:SetEnabled(i < #l)
+        row.warn:SetChecked(HS.warns(e))
+        row:Show()
+      end
+      for i = #l + 1, #rows do rows[i]:Hide() end
+      f.none:SetShown(#l == 0)
+      f:SetHeight(math.max(1, n) * 26)
+    end)
+  end
+  make["Active bar"] = function(p)
+    local L = HS.lists
+    local function bar(k) return put(k, HS.redraw) end
+    local function shown() return cfg().barFloat == true end
+    note(p, "Drag items onto the bar or in here. In a fight, right-click a tile in your bags to use it (not worn trinkets).", 32)
+    itemList(p)
+    buttons(p, { { "Add from my bags...", 150, function(self) HS.bagMenu(self) end, "Tick the items you want on the bar." } })
+    select(p, "Hearthstone", { { value = "bar", text = "On the active bar" }, { value = "title", text = "Small, in the title bar" }, { value = "foot", text = "Button at the bottom" },
+      { value = "tile", text = "Big tile above your items" }, { value = "off", text = "A normal slot" } }, HS.mode, bar("hearth"))
+    head(p, "On the screen")
+    tick(p, "Show it on the screen too", val("barFloat"), bar("barFloat"), "It stays there with your bags closed, and works in a fight. Move it by the grip at its left end or in EllesmereUI's Unlock Mode, and drag its corner to resize it.")
+    tick(p, "Lock it in place", val("barFloatLock"), bar("barFloatLock"), "Hides the grips you move and resize it by.", shown)
+    slide(p, "Size", 0.6, 2, 0.05, function() return tonumber(cfg().barFloatSize) or 1 end, bar("barFloatSize"), pct, shown)
+    slide(p, "Rows", 1, HS.MAX + 1, 1, function() local n = tonumber(cfg().barFloatRows) or 0; if n > 0 then return n end local _, rows = HS.grid(); return rows end, bar("barFloatRows"), nil, shown)
+    buttons(p, { { "Back to the middle of the screen", 220, function() cfg().barAt = nil; HS.floatDraw(true) end } }, shown)
+    head(p, "Look")
+    select(p, "Timers", { { value = "strip", text = "Buff time under the icon" }, { value = "one", text = "One number at a time" }, { value = "wide", text = "Both beside the icon" } }, HS.timers, bar("barTimers"))
+    slide(p, "Corners", 0, 5, 1, function() return tonumber(cfg().barRound) or 0 end, bar("barRound"), function(v) return ROUND[math.floor(v + 0.5)] or "" end)
+    slide(p, "Space between", 0, 20, 1, HS.gap, bar("barGap"), px)
+    slide(p, "Border", 0, 6, 1, HS.px, bar("barBorder"), function(v) v = math.floor(v + 0.5); return v == 0 and "none" or v .. " px" end)
+    tick(p, "Border shows the buff and cooldown", val("barBorderBuff"), bar("barBorderBuff"), "The border takes the colour of the buff (running, running out, missing) or the cooldown. Off: always its own colour.")
+    head(p, "Colour and strength")
+    for _, x in ipairs({ { "up", "Buff running" }, { "low", "Running out" }, { "off", "Buff missing" }, { "cd", "Cooldown" }, { "border", "Border" }, { "alert", "Alert glow", true } }) do colour(p, x[1], x[2], x[3]) end
+    buttons(p, { { "Usual colours", 120, usual({ "up", "low", "off", "cd", "border", "alert" }) } })
+    head(p, "Buff alerts")
+    local on = val("barAlert")
+    tick(p, "Buff alerts", on, bar("barAlert"), "Points out buffs that are missing. Which items: the Buff alert ticks next to them, above. In a fight the game hides your buffs, so the bar goes by the time it last saw.")
+    select(p, "Where", L.when, val("barAlertWhen", "always"), bar("barAlertWhen"), on)
+    select(p, "Glow", L.glows, val("barAlertGlow", "low"), bar("barAlertGlow"), on)
+    select(p, "Glow style", L.styles, val("barGlowStyle", "outer"), bar("barGlowStyle"), on)
+    slide(p, "Glow width", 2, 14, 1, function() return tonumber(cfg().barGlowWidth) or 6 end, bar("barGlowWidth"), px, on)
+    select(p, "Sound when it ends", L.sounds, val("barAlertSound", "none"), function(v) bar("barAlertSound")(v); HS.sound(v) end, on)
+    slide(p, "Running out at", 0, 30, 1, function() return tonumber(cfg().barAlertLow) or 5 end, bar("barAlertLow"), function(v) v = math.floor(v + 0.5); return v == 0 and "never" or v .. " min" end)
+    select(p, "Text on the icon", L.texts, val("barAlertText", "all"), bar("barAlertText"))
+  end
+
+  -- the bank you're looking at; with the bank window closed, this character's
+  local function view() return (S.BiBBankView()) end
+  local function guild() return S.BiBBankIsGuildView() end
+  local function how(k) return function() return S.BiBBankHow(view())[k] end end
+  local function mine(k) return function(v) local b = view(); S.BiBBankOwn(b, k); b[k] = v; bank() end end
+  function make.Bank(p)
+    tick(p, "Layout and sorting like my bags", function() return view().like end, function(v)
+      local b = view()
+      if v then b.like = true else S.BiBBankOwn(b) end
+      bank()
+    end, "Your bank follows what you pick for your bags. Self Sorting stays its own switch.", function() return not guild() end)
+    local function its() return not view().like end
+    select(p, "Layout", { { value = "sections", text = "Sections" }, { value = "bag", text = "One box per bank bag" }, { value = "none", text = "One grid" } }, how("group"), mine("group"), its)
+    tick(p, "Reverse the order", how("desc"), mine("desc"), nil, its, function() return view().noSort end)
+    select(p, "Free slots", D.FREE, function() return view().free or "one" end, function(v) view().free = v; bank() end)
+    tick(p, "Bank bags along the top", function() return cfg().bankBagRow ~= false end, put("bankBagRow", bank), "The bags in your bank, at a banker: add, swap or take them out, and buy the next slot.", function() return not guild() end)
+    buttons(p, { { "Boxes...", 90, function(self) S.BiBBoxesMenu(self) end, "Your own boxes for sets, mats, collectables..." },
+      { "Open my bank", 120, function() S:ShowBiBBank() end, "See your bank here, as it was at your last visit, while you change it." } })
+    head(p, "At the banker")
+    tick(p, "B.O.A.B.'s window at the banker", val("bankWindow"), put("bankWindow", function() if S.BiBApplyBankTakeover then S.BiBApplyBankTakeover() end end), "The banker opens B.O.A.B.'s bank window instead of the game's. Its \"Game's bank\" button brings the game's back for one visit.")
+    tick(p, "See my bank from anywhere", val("bankMemory"), put("bankMemory"), "Each time you open the bank B.O.A.B. keeps a copy, so the bank button shows it wherever you are - your other characters' banks too.")
+  end
+
+  function make.General(p)
+    tick(p, "Use B.O.A.B. for my bags", val("on"), function(v)
+      S:SetBiBOn(v)
+      if not v then S:ShowBiBOptions("General") end          -- (its bag window just closed: it stays, by itself)
+    end, "B.O.A.B. opens instead of the game's bags - B, Shift-B, the bag buttons, vendors, mail, the bank.")
+    tick(p, "Sell junk by itself at vendors", val("autoJunk"), put("autoJunk"))
+    tick(p, "Same set-up on all my characters", val("shareAll"), function(v)
+      if not v then S.BiBSetShare(false) return end
+      UI:Confirm("Use this character's set-up on all your characters?\n\nYour sections, active bar, bank boxes and bank sorting, tracked items and currencies become the same everywhere. What your other characters have now stays saved and comes back when you turn this off.",
+        function() S.BiBSetShare(true); D.refresh() end, "Share it")
+    end, "Your sections, active bar, bank boxes and bank sorting, tracked items and currencies are the same on every character. Off: each character has its own. (Look and sorting are always shared.)")
+    head(p, "Opens by itself at")
+    for _, x in ipairs({ { "openVendor", "Vendors" }, { "openMail", "The mailbox" }, { "openBank", "The bank" }, { "openAH", "The auction house" }, { "openTrade", "Trading with a player" } }) do tick(p, x[2], val(x[1]), put(x[1])) end
+    buttons(p, { { "Reset look and sorting...", 180, function()
+      UI:Confirm("Put every B.O.A.B. look and sorting option back to how it started?", function()
+        local c = cfg()
+        for k, v in pairs(DEF) do if k ~= "on" and k ~= "bankMemory" and k ~= "bankWindow" and not k:find("^open") then c[k] = copy(v) end end
+        c.ownStyle, c.ownLook = nil, nil
+        rebuildTypeRank(); S.BiBRestyle(); HS.floatDraw(); D.refresh()
+      end, "Reset")
+    end } })
+  end
+
+  -- on every page: the sorting. On the Bank page it's the bank's own
+  local function pins(p)
+    local function atBank() return D.at == "Bank" end
+    local function atBags() return D.at ~= "Bank" end
+    tick(p, "Self Sorting", val("noSort"), function(v) cfg().noSort = v; S.BiBOrderChanged() end, D.SELF_TIP, atBags)
+    select(p, "Sort by", SORTS, val("sort"), function(v) cfg().sort = v; S.BiBOrderChanged() end, atBags, val("noSort"))
+    tick(p, function() return guild() and "Self Sorting in the guild bank" or "Self Sorting in the bank" end, function() return view().noSort end, function(v) view().noSort = v; bank() end, D.SELF_TIP, atBank)
+    select(p, function() return view().like and "Sort by (like my bags)" or "Sort by" end, SORTS, how("sort"), mine("sort"), atBank, function() return view().noSort end)
+    tick(p, "Sort button by the search box", val("sortButton"), put("sortButton", S.BiBOrderChanged), "A button in your bags and your bank that flips Self Sorting. It never moves your items.")
+  end
+
+  -- the drawer itself --------------------------------------------------------------------------------
+  local function newPage(parent)
+    local f = CreateFrame("Frame", nil, parent); f:SetPoint("TOPLEFT", 0, 0); f:SetSize(IW, 10)
+    return { frame = f, rows = {}, marks = {}, height = 0 }
+  end
+  function D.build()
+    -- the clip is as wide as what's out; the drawer hangs on its outer edge, so it comes from behind the bag
+    local clip = CreateFrame("Frame", "CC_BiBDrawer", UIParent)
+    clip:SetFrameStrata("HIGH"); clip:SetSize(W, 400); clip:SetMovable(true); clip:Hide()
+    if clip.SetDontSavePosition then clip:SetDontSavePosition(true) end
+    if clip.SetClipsChildren then clip:SetClipsChildren(true) end
+    local f = UI:Window("CC_BiBOptions", "Settings", W, 400, { header = HEAD })
+    opts, D.clip, D.panel = f, clip, f
+    f:SetParent(clip); f:SetFrameStrata("HIGH"); f:SetToplevel(false); f:SetClampedToScreen(false)
+    if f.shadow then f.shadow:Hide() end
+    f:SetScript("OnShow", function() if own.SyncTheme then own.SyncTheme() end end)
+    f:SetScript("OnDragStart", function() if not D.host then clip:StartMoving() end end)
+    f:SetScript("OnDragStop", function() clip:StopMovingOrSizing() end)
+    f.close:SetScript("OnClick", function() D.close() end)
+    -- Escape hides it by name
+    f:HookScript("OnHide", function(self) if not self:IsShown() then D.gone() end end)
+    f:SetScript("OnReceiveDrag", function() if D.at == "Active bar" then HS.drop() end end)
+    f:HookScript("OnMouseUp", function() if D.at == "Active bar" then HS.drop() end end)
+    -- the toolbar
+    local bar = CreateFrame("Frame", nil, f); bar:SetPoint("TOPLEFT", 2, -(HEAD + 3)); bar:SetSize(W - 4, TOOLS_H)
+    bar.bg = bar:CreateTexture(nil, "BACKGROUND"); bar.bg:SetAllPoints()
+    bar.line = bar:CreateTexture(nil, "ARTWORK"); bar.line:SetPoint("BOTTOMLEFT"); bar.line:SetPoint("BOTTOMRIGHT"); bar.line:SetHeight(1)
+    local bw = (W - 4) / #TABS
+    for i, x in ipairs(TABS) do
+      local b = CreateFrame("Button", nil, bar)
+      b:SetSize(bw, TOOLS_H); b:SetPoint("LEFT", (i - 1) * bw, 0)
+      b.bg = b:CreateTexture(nil, "BACKGROUND", nil, 1); b.bg:SetAllPoints()
+      b.icon = UI:Icon(b, "set_" .. x[2], 20); b.icon:SetPoint("TOP", 0, -7)
+      b.label = UI:Text(b, x[1], "small", "CENTER"); b.label:SetPoint("BOTTOM", 0, 7); b.label:SetWidth(bw); b.label:SetWordWrap(false)
+      b.mark = b:CreateTexture(nil, "ARTWORK", nil, 1); b.mark:SetPoint("BOTTOMLEFT"); b.mark:SetPoint("BOTTOMRIGHT"); b.mark:SetHeight(2)
+      b:SetScript("OnEnter", function(self) self.hot = true; D.paintTabs() end)
+      b:SetScript("OnLeave", function(self) self.hot = false; D.paintTabs() end)
+      b:SetScript("OnClick", function()
+        if PlaySound and SOUNDKIT and SOUNDKIT.IG_CHARACTER_INFO_TAB then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_TAB) end
+        D.select(x[1])
+      end)
+      b.name = x[1]; D.tabs[i] = b
+    end
+    D.toolbar = bar
+    UI:Skin(bar, function() D.paintTabs() end)
+    local pf = CreateFrame("Frame", nil, f); pf:SetPoint("TOPLEFT", PADX, -(HEAD + TOOLS_H + 9)); pf:SetSize(IW + 14, 90)
+    D.pin = newPage(pf); D.pinBox = pf
+    pins(D.pin)
+    D.rule = UI:Line(f, W - 4)
+    D.title = UI:Text(f, "", "large")
+    D.scroll, D.child = UI:Scroll(f, IW + 24, 200)
+    D.scroll.scrollBarHideable = true
+    clip:SetScript("OnUpdate", function(_, el) D.tick(el) end)
+  end
+  function D.paintTabs()
+    local th = TH()
+    local g, m, h, l = th.gold, th.muted, th.head2, th.line
+    D.toolbar.bg:SetColorTexture(h[1], h[2], h[3], 1); D.toolbar.line:SetColorTexture(l[1], l[2], l[3], 1)
+    for _, b in ipairs(D.tabs) do
+      local on = b.name == D.at
+      local c = on and g or b.hot and th.text or m
+      b.icon:SetVertexColor(c[1], c[2], c[3], 1); b.label:SetTextColor(c[1], c[2], c[3])
+      b.bg:SetColorTexture(g[1], g[2], g[3], on and 0.12 or 0); b.mark:SetColorTexture(g[1], g[2], g[3], 1); b.mark:SetShown(on)
+    end
+  end
+  -- the bag's gear is lit while its drawer is out
+  local function lit()
+    for _, h in ipairs(D.hosts or {}) do
+      local b = h.setBtn
+      if b then local c = (b.__hot or (D.open and D.host == h)) and TH().gold or TH().muted; b.icon:SetVertexColor(c[1], c[2], c[3], 1) end
+    end
+  end
+
+  function D.refresh()
+    if not (D.open and D.clip) or D.busy then return end
+    D.busy = true
+    local ok, err = pcall(function()
+      flow(D.pin)
+      local p = D.pages[D.at]
+      flow(p)
+      local title
+      for _, x in ipairs(TABS) do if x[1] == D.at then title = x[3] end end
+      if D.at == "Bank" then title = S.BiBBankName() or title end
+      D.title:SetText(title)
+      -- as tall as the page needs, up to what the screen has
+      local top = HEAD + TOOLS_H + 9 + D.pin.height + 6
+      local chrome = top + 32 + 12
+      local h = math.max(260, math.min(chrome + p.height, 700, (UIParent:GetHeight() or 768) - 16))
+      D.rule:ClearAllPoints(); D.rule:SetPoint("TOPLEFT", D.panel, "TOPLEFT", 2, -top)
+      D.title:ClearAllPoints(); D.title:SetPoint("TOPLEFT", D.panel, "TOPLEFT", PADX, -(top + 9))
+      D.scroll:ClearAllPoints(); D.scroll:SetPoint("TOPLEFT", D.panel, "TOPLEFT", PADX, -(top + 32))
+      D.scroll:SetHeight(h - chrome)
+      D.child:SetHeight(math.max(1, p.height))
+      if D.scroll.UpdateScrollChildRect then D.scroll:UpdateScrollChildRect() end
+      local most = math.max(0, p.height - (h - chrome))
+      if (D.scroll:GetVerticalScroll() or 0) > most then D.scroll:SetVerticalScroll(most) end
+      D.h = h
+      D.panel:SetHeight(h); D.clip:SetHeight(h)
+      lit()
+    end)
+    D.busy = nil
+    if not ok then oops(err) end
+  end
+  S.BiBOptionsRefresh = D.refresh
+
+  function D.select(at, part)
+    if not make[at] then at = "Layout" end
+    local new = at ~= D.at or not D.pages[at]
+    D.at = at
+    local p = D.pages[at]
+    if not p then p = newPage(D.child); D.pages[at] = p; make[at](p) end
+    for k, o in pairs(D.pages) do o.frame:SetShown(k == at) end
+    D.paintTabs()
+    if new then D.scroll:SetVerticalScroll(0) end
+    D.refresh()
+    local m = part and p.marks[part]
+    if m and m.y then D.scroll:SetVerticalScroll(math.max(0, math.min(m.y, p.height - (D.scroll:GetHeight() or 0)))) end
+  end
+
+  -- where it goes: the side with room for it (it stays on its side while that one has room), how far it has to
+  -- lie over the bag when neither has, and how far up so its bottom is on the screen
+  function D.where()
+    local host = D.host
+    local l, r, t = host:GetLeft(), host:GetRight(), host:GetTop()
+    if not (l and r and t) then return end
+    local k = (host:GetEffectiveScale() or 1) / (D.clip:GetEffectiveScale() or 1)
+    l, r, t = l * k, r * k, t * k
+    local room = { RIGHT = (UIParent:GetWidth() or 0) - r, LEFT = l }
+    local side = D.side
+    if side then
+      local other = side == "RIGHT" and "LEFT" or "RIGHT"
+      if room[side] < W and (room[other] >= W or room[other] > room[side] + 80) then side = other end
+    elseif room.RIGHT >= W or room.RIGHT >= room.LEFT then side = "RIGHT"
+    else side = "LEFT" end
+    local top = math.min(math.max(t, (D.h or 400) + 6), UIParent:GetHeight() or 768)
+    return side, math.max(0, W - room[side]), top - t
+  end
+  local function put1(side, over, dy)
+    over, dy = math.floor(over + 0.5), math.floor(dy + 0.5)
+    local key = side .. over .. "/" .. dy
+    if D.key == key then return end
+    D.key = key
+    local clip, f = D.clip, D.panel
+    clip:ClearAllPoints(); f:ClearAllPoints()
+    if side == "RIGHT" then clip:SetPoint("TOPLEFT", D.host, "TOPRIGHT", -over, dy); f:SetPoint("TOPRIGHT", clip, "TOPRIGHT", 0, 0)
+    else clip:SetPoint("TOPRIGHT", D.host, "TOPLEFT", over, dy); f:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, 0) end
+  end
+  -- hold: stay where you are on the screen; release: glide back to the bag's side
+  function D.hold()
+    local clip = D.clip
+    local l, rr, t = clip:GetLeft(), clip:GetRight(), clip:GetTop()
+    if not D.host or D.held or not D.side or D.p < 1 or not (l and rr and t) then return end
+    D.held, D.key, D.glide = true, nil, nil
+    clip:ClearAllPoints()
+    if D.side == "RIGHT" then clip:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", l, t) else clip:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", rr, t) end
+  end
+  function D.release()
+    if not D.held then return end
+    D.held = nil
+    if not (D.host and D.open and D.side) then return end
+    local side, over, dy = D.where()
+    if side ~= D.side then return end                        -- (no room there any more: D.tick takes it to the other side)
+    local right = side == "RIGHT"
+    local was, wasT = right and D.clip:GetLeft() or D.clip:GetRight(), D.clip:GetTop()
+    put1(side, over, dy)
+    local now, nowT = right and D.clip:GetLeft() or D.clip:GetRight(), D.clip:GetTop()
+    if was and now and wasT and nowT and UI:AnimLevel() ~= "minimal" then
+      D.glide = { right and now - was or was - now, wasT - nowT, 0 }
+      put1(side, over + D.glide[1], dy + D.glide[2])
+    end
+  end
+  function D.tick(el)
+    if not D.host then return end
+    if D.held then
+      if not IsMouseButtonDown or IsMouseButtonDown("LeftButton") then return end
+      D.release()                                            -- (let go somewhere the slider didn't hear of it)
+    end
+    local side, over, dy = D.where()
+    if not side then return end
+    local still = UI:AnimLevel() == "minimal"
+    -- another side: in here, then out there
+    D.flip = D.side ~= nil and side ~= D.side
+    if D.flip and (still or D.p <= 0) then D.side, D.flip = side, false end
+    D.side = D.side or side
+    local want = (D.open and not D.flip) and 1 or 0
+    if D.p ~= want then
+      local step = still and 1 or math.min(el or 0, 0.05) / (D.flip and 0.14 or 0.22)
+      D.p = want > D.p and math.min(1, D.p + step) or math.max(0, D.p - step)
+    end
+    if D.p <= 0 and not D.open then D.gone() return end
+    local g = D.glide
+    if g and not D.flip then
+      g[3] = math.min(1, g[3] + math.min(el or 0, 0.05) / 0.18)
+      local x = (1 - g[3]) ^ 3
+      over, dy = over + g[1] * x, dy + g[2] * x
+      if g[3] >= 1 then D.glide = nil end
+    end
+    if not D.flip then put1(side, over, dy) end
+    local x = 1 - D.p
+    D.clip:SetWidth(math.max(1, W * (1 - x * x * x)))
+  end
+  -- away, now
+  function D.gone()
+    if D.leaving or not D.clip then return end
+    D.leaving = true
+    D.open, D.p, D.side, D.flip, D.key, D.held, D.glide = false, 0, nil, nil, nil, nil, nil
+    D.panel:Hide(); D.clip:Hide()
+    D.leaving = nil
+    lit()
+  end
+  function D.close()
+    if not D.open then return end
+    D.open = false
+    if PlaySound and SOUNDKIT and SOUNDKIT.IG_CHARACTER_INFO_CLOSE then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_CLOSE) end
+    lit()
+    if not D.host then D.gone() end                          -- (hanging on a window it slides back in: D.tick)
+  end
+  function D.show(host, at, part)
+    if not D.clip then D.build() end
+    if host ~= D.host then D.gone() end
+    local out = D.open
+    D.host, D.open = host, true
+    D.hosts = D.hosts or {}
+    if host and not host.drawerOf then
+      host.drawerOf = true; D.hosts[#D.hosts + 1] = host
+      host:HookScript("OnHide", function(self) if D.host == self and not self:IsShown() then D.gone() end end)
+      if host.setBtn then host.setBtn:HookScript("OnLeave", lit) end
+    end
+    local clip, f = D.clip, D.panel
+    clip:Show(); f:Show()
+    clip:SetClampedToScreen(not host)
+    if not host then
+      D.p, D.key = 1, nil
+      f:ClearAllPoints(); f:SetPoint("TOPLEFT", clip, "TOPLEFT", 0, 0); clip:SetWidth(W)
+      if not out then clip:ClearAllPoints(); clip:SetPoint("CENTER", UIParent, "CENTER", 0, 0) end
+    end
+    if not at and host == win and D.at == "Bank" and not out then at = "Layout" end        -- (the bank's gear opened it there)
+    D.select(at or D.at, part)
+    D.tick(0)
+    if not out and PlaySound and SOUNDKIT and SOUNDKIT.IG_CHARACTER_INFO_OPEN then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_OPEN) end
+  end
+
+  -- open it (on the bags, which open with it), at a page: "Layout", "Look"... or an old tab's number
+  function S:ShowBiBOptions(tab, part)
+    if not S.db then return end
+    local host
+    if D.open and (not D.host or D.host:IsShown()) then host = D.host                   -- stays where it is
+    else
+      if not (win and win:IsShown()) and S:BiBIsOn() then S:ShowBiB() end
+      host = win and win:IsShown() and win or nil
+    end
+    D.show(host, OLD[tab] or tab, part)
+  end
+  function S:ToggleBiBOptions(host, tab)
+    if D.open and D.host == host then D.close() else D.show(host, tab) end
+  end
+  -- names of the bar's items that weren't known yet
+  S:On("GET_ITEM_INFO_RECEIVED", function()
+    if D.queued or not D.open or D.at ~= "Active bar" then return end
+    D.queued = true
+    C_Timer.After(0.3, function() D.queued = false; D.refresh() end)
+  end)
 end
 
 S:AddCommand("bib", "", "B.O.A.B. (Bag of All Bags): all your bags in one window", function() S:ToggleBiB() end)
@@ -4128,7 +4453,8 @@ local function perChar(key)
     -- a character seen for the first time starts with your sorting (not your boxes)
     r.view = {}
     local base = me and c.charBank[me] and c.charBank[me].view
-    if type(base) == "table" and base ~= r.view then for k, v in pairs(base) do if k ~= "tabOrder" and k ~= "tab" then r.view[k] = v end end end
+    if type(base) ~= "table" or base == r.view then r.view.like = true        -- a new character's bank follows the bags (rev 44)
+    else for k, v in pairs(base) do if k ~= "tabOrder" and k ~= "tab" then r.view[k] = v end end end
   end
   r.boxes = type(r.boxes) == "table" and r.boxes or {}
   r.track = type(r.track) == "table" and r.track or {}
@@ -4141,6 +4467,10 @@ local function bcfg()
   if isGuildView() then vk, bk = "gbankView", "gbankBoxes" else c = perChar(ownerKey()) end
   c[vk] = type(c[vk]) == "table" and c[vk] or {}
   for k, v in pairs(BANK_DEF) do if c[vk][k] == nil then c[vk][k] = v end end
+  local v = c[vk]
+  if not v.r44 then v.r44 = true; if v.noSort and v.group == "sections" then v.group, v.groupWas = "none", true end end      -- (rev 44: like the bags')
+  if v.groupWas and not v.noSort then v.groupWas = nil; if not v.like then v.group = "sections" end end
+  if v.sort == "bag" then v.sort, v.noSort = "type", true end
   c[bk] = type(c[bk]) == "table" and c[bk] or {}
   for _, bx in ipairs(c[bk]) do
     bx.items = type(bx.items) == "table" and bx.items or {}
@@ -4151,15 +4481,30 @@ local function bcfg()
   return c[vk], c[bk]
 end
 S.BiBBankView = bcfg
+-- "like my bags" (rev 44): the layout, the order and its direction are the bags'. Self Sorting is always the bank's own
+function S.BiBBankHow(v)
+  if not v.like then return v end
+  local c = cfg()
+  return setmetatable({ sort = c.sort, desc = c.desc, group = (c.split and "bag") or (c.group and "sections") or "none" }, { __index = v })
+end
+function S.BiBBankOwn(v, k)                 -- its own from here on, starting with what it shows now (k: what's being picked)
+  if k == "group" then v.groupWas = nil end
+  if not v.like then return end
+  local h = S.BiBBankHow(v)
+  v.sort, v.desc, v.group, v.like, v.groupWas = h.sort, h.desc, h.group, nil, nil
+end
+function S.BiBBankName()                    -- nil: your own
+  if bankView and bankView ~= charKey() then return whoLabel(bankView) end
+end
 
 local BOX_COLORS = {
   { "Gold", { 0.9, 0.75, 0.3 } }, { "Green", { 0.3, 0.8, 0.4 } }, { "Blue", { 0.3, 0.6, 1 } }, { "Purple", { 0.7, 0.4, 1 } },
   { "Red", { 0.95, 0.35, 0.3 } }, { "Orange", { 1, 0.55, 0.15 } }, { "Teal", { 0.2, 0.8, 0.8 } }, { "Grey", { 0.6, 0.6, 0.6 } },
 }
 local GROUPS = {
-  { value = "sections", text = "Sections (equipment, trade goods...)", tip = "The same sections as your bags." },
-  { value = "bag", text = "One section per bank bag" },
-  { value = "none", text = "No sections - one grid" },
+  { value = "sections", text = "Sections", tip = "The same sections as your bags." },
+  { value = "bag", text = "One box per bank bag" },
+  { value = "none", text = "One grid" },
 }
 
 -- items that are in one of your equipment sets
@@ -4246,8 +4591,8 @@ local function groupItems(items, v, c)
   for k, x in pairs(c) do vc[k] = x end
   vc.sort, vc.desc = v.sort, v.desc
   vc.split, vc.reagentSplit, vc.empty = false, false, "none"
-  vc.plain = v.noSort and true or nil      -- sorting off: slot by slot (per bank bag if you like)
-  if v.group == "sections" and not v.noSort then vc.group = true; return sections(items, vc) end
+  vc.plain = v.noSort and true or nil      -- Self Sorting: slot by slot, in any layout
+  if v.group == "sections" then vc.group = true; return sections(items, vc) end
   local out, by = {}, {}
   for _, r in ipairs(items) do
     local k = v.group == "bag" and r.bag or 0
@@ -4962,6 +5307,7 @@ function S:RefreshBiBBank()
   if not bankWin then return end
   local c = cfg()
   local v, boxes = bcfg()
+  local how = S.BiBBankHow(v)
   local th = TH()
   local who = bankView or charKey()
   -- at the banker, your own bank is live (real slots you can use); anywhere else it's the saved copy
@@ -5029,7 +5375,7 @@ function S:RefreshBiBBank()
   local bagRow = S.BiBBankBagRow(live, winW)
   S.BiBSortButton(bankWin, v.noSort, function()
     if live and combat() then S:Print("The bank can be sorted after the fight.") return end
-    v.noSort = not v.noSort; S:RefreshBiBBank()
+    v.noSort = not v.noSort; S:RefreshBiBBank(); S.BiBOptionsRefresh()
   end)
   if bankWin.bagsBtn then bankWin.bagsBtn:SetAlpha(live and 1 or 0.4) end      -- (only at a banker, in your own bank)
   local tabRows, tx = 0, 10
@@ -5118,19 +5464,20 @@ function S:RefreshBiBBank()
     end
   end
   if active.box then
-    drawGrid(groupItems(inBox[active.box], v, c), 0, true)
+    drawGrid(groupItems(inBox[active.box], how, c), 0, true)
   else
-    -- sorting off: free slots stay between the items, where they are
+    -- Self Sorting without sections: free slots stay between the items, where they are
     local spots = rest
-    if v.noSort and v.free ~= "none" and empties then
+    local spot = v.noSort and how.group ~= "sections"
+    if spot and v.free ~= "none" and empties then
       spots = {}
       for _, r in ipairs(rest) do spots[#spots + 1] = r end
       for _, e in ipairs(empties) do e.freeCount = nil; spots[#spots + 1] = e end
     end
-    local main, tail = groupItems(spots, v, c), nil
+    local main, tail = groupItems(spots, how, c), nil
     -- free slots after the rest (or in the section they join): every one (like the game's bank), one per kind of bag
     -- with a count, or none (at the banker they're real slots you can drop things into)
-    if not v.noSort and v.free ~= "none" and empties and #empties > 0 then
+    if not spot and v.free ~= "none" and empties and #empties > 0 then
       local free = {}
       if v.free == "all" then
         for _, e in ipairs(empties) do e.freeCount = nil; free[#free + 1] = e end
@@ -5143,7 +5490,7 @@ function S:RefreshBiBBank()
           f.freeCount = f.freeCount + 1
         end
       end
-      local to, joined = v.group == "sections" and S.BiBFreeIn() or nil, nil
+      local to, joined = how.group == "sections" and S.BiBFreeIn() or nil, nil
       if to then for _, s in ipairs(main) do if s.id == to then joined = s end end end
       if joined then for _, e in ipairs(free) do joined.items[#joined.items + 1] = e end
       else tail = free end
@@ -5159,7 +5506,7 @@ function S:RefreshBiBBank()
         local f = boxFrame(bn)
         local startY = y
         y = y + HDR_H + 2
-        drawGrid(groupItems(items, v, c), 0, v.group ~= "sections")
+        drawGrid(groupItems(items, how, c), 0, how.group ~= "sections")
         y = y - c.gap + inset
         f:ClearAllPoints()
         f:SetPoint("TOPLEFT", bankWin.child, "TOPLEFT", -inset + 1, -(startY - 2))
@@ -5350,33 +5697,39 @@ boxMenu = function(anchor, bx)
 end
 S.BiBBankBoxMenu = boxMenu
 
+S.BiBBoxesMenu = boxesMenu
 local function bankSortMenu(anchor)
   local v = bcfg()
-  local c = cfg()
+  local h = S.BiBBankHow(v)
   local off = v.noSort and true or false
-  local items = { { text = "Sort the bank", checked = not off, tip = "Off: arrange your bank yourself by dragging items. Everything stays in the slot it has in the bank, free slots too. Your boxes and tabs stay. Your bags have their own switch.",
-    func = function() v.noSort = not off; S:RefreshBiBBank() end }, S.BiBSortButtonRow(), { text = "Sort the bank by", title = true } }
-  for _, s in ipairs(SORTS) do
-    items[#items + 1] = { text = s.text, tip = s.tip, checked = not off and v.sort == s.value, func = function() v.sort, v.noSort = s.value, false; S:RefreshBiBBank() end }
+  local function redo() S:RefreshBiBBank(); S.BiBOptionsRefresh() end
+  local function own1(k, x) return function() S.BiBBankOwn(v, k); v[k] = x; redo() end end
+  local items = { { text = "Self Sorting", checked = off, tip = "On: items stay in the slot they have in the bank, in any layout. Off: B.O.A.B. sorts what you see. Your boxes and tabs stay either way, and your bags have their own switch.",
+    func = function() v.noSort = not off; redo() end }, S.BiBSortButtonRow() }
+  if not isGuildView() then
+    items[#items + 1] = { text = "Layout and sorting like my bags", checked = v.like, tip = "The bank follows what you pick for your bags.", func = function()
+      if v.like then S.BiBBankOwn(v) else v.like = true end
+      redo()
+    end }
   end
-  items[#items + 1] = { text = "Reverse the order", checked = not off and v.desc, keep = true, disabled = off, func = function() v.desc = not v.desc; S:RefreshBiBBank() end }
+  items[#items + 1] = { text = "Show my items as", title = true }
+  for _, g in ipairs(GROUPS) do items[#items + 1] = { text = g.text, tip = g.tip, checked = h.group == g.value, func = own1("group", g.value) } end
+  items[#items + 1] = { text = "Sort by", title = true }
+  for _, s in ipairs(SORTS) do
+    items[#items + 1] = { text = s.text, tip = s.tip, checked = not off and h.sort == s.value, func = function() v.noSort = false; own1("sort", s.value)() end }
+  end
+  items[#items + 1] = { text = "Reverse the order", checked = not off and h.desc, disabled = off, func = own1("desc", not h.desc) }
   items[#items + 1] = { text = "Free slots", title = true }
   for _, f in ipairs({ { "all", "Show every free slot", "Like the game's bank: each empty slot on its own." },
                        { "one", "One per kind of bag, with a count", "Saves room: one empty slot shows how many are free." },
                        { "none", "Hide them", "At the banker you can still drop items on your bags or tabs." } }) do
-    items[#items + 1] = { text = f[2], tip = f[3], checked = (v.free or "one") == f[1], func = function() v.free = f[1]; S:RefreshBiBBank() end }
+    items[#items + 1] = { text = f[2], tip = f[3], checked = (v.free or "one") == f[1], func = function() v.free = f[1]; redo() end }
   end
-  items[#items + 1] = { text = "Group into", title = true }
-  for _, g in ipairs(GROUPS) do
-    items[#items + 1] = { text = g.text, tip = g.tip, checked = v.group == g.value and not (off and g.value == "sections"), func = function() v.group = g.value; if g.value == "sections" then v.noSort = false end; S:RefreshBiBBank() end }
-  end
-  items[#items + 1] = { text = "Use my bags' sorting", tip = "Copy how B.O.A.B. sorts your bags.", func = function()
-    v.sort, v.desc, v.group = c.sort, c.desc, (c.split and "bag") or (c.group and "sections") or "none"; v.noSort = c.noSort and true or false; S:RefreshBiBBank()
-  end }
   items[#items + 1] = { text = "Boxes...", tip = "Your own boxes for sets, mats, collectables...", func = function() later(function() boxesMenu(anchor) end) end }
   if cfg().bankSize then
     items[#items + 1] = { text = "Fit the window to the bank again", tip = "Forget the size you dragged it to.", func = function() cfg().bankSize = nil; S:RefreshBiBBank() end }
   end
+  items[#items + 1] = { text = "All settings...", func = function() S:ShowBiBOptions("Bank") end }
   UI:Menu(anchor, items)
 end
 
@@ -5389,7 +5742,7 @@ do
   function CS.label(x) return "|cff" .. hexOf(x.color) .. x.name .. "|r" end
   local function changed() S.BiBOrderChanged() end
 
-  function CS.new(name)
+  function CS.new(name, keep)               -- keep: leave the bags' layout alone
     local c, key = cfg(), S.BiBShareKey(S.BiBCharKey and S.BiBCharKey())
     name = trim(name)
     if name == "" or not key then return end
@@ -5402,7 +5755,7 @@ do
     local x = { id = "s" .. n, name = name, color = { unpack(BOX_COLORS[(n - 1) % #BOX_COLORS + 1][2]) }, rule = "", items = {}, out = {} }
     l[#l + 1] = x
     CAT_NAME[x.id] = name
-    if not c.group or c.split or c.noSort then c.group, c.split, c.noSort = true, false, false end       -- (they only show in sections)
+    if not keep and (not c.group or c.split) then c.group, c.split, c.groupWas = true, false, nil end       -- (they only show in sections)
     return x
   end
   -- which of your sections an item goes in by hand (nil: none)
@@ -5432,7 +5785,7 @@ do
   -- ask for a name; id = an item to start it with
   function CS.create(id)
     later(function() UI:Prompt("Name your new section:", "", function(t)
-      local x = CS.new(t)
+      local x = CS.new(t, not id and S.BiBBankHow((S.BiBBankView())).group == "sections")      -- (made from the list for the bank)
       if not x then return end
       if id then CS.put(id, x) else changed() end
     end) end)
@@ -5448,12 +5801,6 @@ do
     end
     items[#items + 1] = { text = "New section with this item...", func = function() CS.create(id) end }
     if at then items[#items + 1] = { text = "Take it out of " .. CS.label(at), func = function() CS.takeOut(id) end } end
-    UI:Menu(anchor, items)
-  end
-  function CS.manage(anchor)
-    local items = { { text = "My sections", title = true } }
-    items[#items + 1] = { text = "New section...", func = function() CS.create() end }
-    for _, x in ipairs(CS.list()) do items[#items + 1] = { text = CS.label(x), func = function() later(function() CS.menu(anchor, x) end) end } end
     UI:Menu(anchor, items)
   end
   local function colours(anchor, x)
@@ -5608,6 +5955,8 @@ do
     local ok, err = pcall(refresh, self, ...)
     CS.view = nil
     if not ok then error(err, 0) end
+    local D = S.BiBDrawer                      -- (another bank is shown: its settings)
+    if D.open and D.at == "Bank" and D.bankOf ~= bankView then D.bankOf = bankView; D.refresh() end
   end
 end
 
@@ -5710,6 +6059,7 @@ end
 local function buildBank()
   bankWin = UI:Window("CC_BiBBank", "Your bank", 420, 300, { header = HEAD })
   bankWin:SetFrameStrata("MEDIUM")
+  bankWin.setBtn = bankWin:HeaderButton("settings", "Settings", "They slide out of the side of your bank. Click again to put them away.", function() S:ToggleBiBOptions(bankWin, "Bank") end)
   bankWin:HeaderButton("roster", "Whose bank?", "Pick another character (or the warband bank). Every character's bank is remembered after you open it once.", function(self) charMenu(self) end)
   -- on / off, like "Your bags" in the bag window (rev 40; it used to open your bags)
   bankWin.bagsBtn = bankWin:HeaderButton("bag", "Bank bags", "Show the bags in your bank along the top, at a banker: add, swap or take out bags, buy the next slot - hover one to light up what's in it.", function()
@@ -6591,9 +6941,9 @@ local function extrasSection()
       w:StopMovingOrSizing()
       w.sizing = false
       cfg().bagSize = { math.floor(w:GetWidth() + 0.5), math.floor(w:GetHeight() + 0.5) }
-      S:RefreshBiB(true)
+      S:RefreshBiB(true); S.BiBOptionsRefresh()
     end)
-    grip:SetScript("OnClick", function() if combat() then return end cfg().bagSize = nil; S:RefreshBiB(true) end)
+    grip:SetScript("OnClick", function() if combat() then return end cfg().bagSize = nil; S:RefreshBiB(true); S.BiBOptionsRefresh() end)
     w.grip = grip
     w:HookScript("OnSizeChanged", function()
       if w.sizing and not w.sizePending then
@@ -6625,7 +6975,7 @@ local function drawTypes()
     row.bot:SetChecked(bot[id] and true or false)
     row.n:SetAlpha(bot[id] and 0.6 or 1)
   end
-  twin.note:SetText(cfg().noSort and "|cffffd100Sorting is off: this does nothing in your bags until you turn it on.|r" or cfg().sort == "type" and "|cff888888Sorting by type now.|r"
+  twin.note:SetText(cfg().noSort and "|cffffd100Self Sorting is on: this does nothing until you turn it off.|r" or cfg().sort == "type" and "|cff888888Sorting by type now.|r"
     or "|cffffd100The order only applies when B.O.A.B. sorts by Type.|r  |cff888888\"Bottom\" always applies.|r")
 end
 function S:ShowBiBTypeOrder()

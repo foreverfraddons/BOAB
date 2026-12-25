@@ -17,7 +17,7 @@ Works **on its own** or **inside [Command Center](https://github.com/foreverfrad
 - `/boab` - open / close your bags (the game's bag keys and buttons open it too)
 - `/boab bank` - your bank (and your other characters' banks)
 - `/boab gbank` - your guild bank, `/boab glog` - its log
-- `/boab options` - look, sorting, what to show, when it opens
+- `/boab options` - the settings: they slide out of the side of your bags (or click the gear)
 - `/boab on` / `/boab off` - use B.O.A.B. or the game's own bags
 - `/boab minimap` - show / hide the minimap button
 
