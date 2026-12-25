@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 38) end
+if S.ModuleRev then S:ModuleRev("BiB", 39) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -45,6 +45,7 @@ local DEF = {
   openVendor = true, openMail = true, openBank = true, openAH = true, openTrade = true,
   bankMemory = true,                 -- remember the bank so it can be seen from anywhere
   bankWindow = true,                 -- at the banker: BiB's bank window instead of the game's
+  bankBagRow = true,                 -- the bank's bag slots in the bank window, at the banker (rev 39)
   ellesmere = true,                  -- with EllesmereUI running: its look (rev 29)
   hearth = "bar",                    -- the hearthstone's own button: bar (the active bar) / title / foot / tile / off
   emptyWith = "empty",               -- the section the free slots join ("empty" = a section of their own)
@@ -4742,6 +4743,142 @@ local function bankMatch(r)
   return q == "" or matches(r, q)
 end
 
+-- The bank's own bag slots (rev 39, user 2026-12-25: "Can see bags in bank to equip bags to bank"), at the banker.
+-- On this client a bank bag slot is a bank tab you put a bag in: the bags sit in the "character bank tab" container,
+-- one per tab, and tab 1 is the bank itself. Buying one is protected: the game's own purchase button, laid over the
+-- next slot, takes the click and asks before it spends anything.
+do
+  local slots, buy = {}, nil
+  local GAP, SZ = 4, 26
+  local BI, BT = Enum and Enum.BagIndex, Enum and Enum.BankType
+  local BOX = BI and BI.Characterbanktab
+  local function ask(name, ...)
+    local fn = C_Bank and C_Bank[name]
+    if not fn then return nil end
+    local ok, v = pcall(fn, ...)
+    if ok then return clean(v) end
+    return nil
+  end
+  local function price()
+    if not ask("CanPurchaseBankTab", BT.Character) then return nil end
+    local d = ask("FetchNextPurchasableBankTabData", BT.Character)
+    if type(d) ~= "table" then return nil end
+    return tonumber(clean(d.tabCost)) or 0, clean(d.canAfford) ~= false
+  end
+  -- light up what's in one bag
+  local over
+  local function only(bag)
+    over = bag
+    for _, b in pairs(liveBtns) do
+      if b.rec and b:IsShown() then
+        b.bibDim:SetShown(bag and b.rec.bag ~= bag or not bag and not b.rec.empty and not bankMatch(b.rec) or false)
+      end
+    end
+  end
+  local function put(self)                   -- the bag you hold goes in (or changes places with the one that's there)
+    if self.bought and self.tab > 1 and CursorHasItem and CursorHasItem() then pcall(pickup, BOX, self.tab) end
+  end
+  local function take(self)
+    if self.has and not (CursorHasItem and CursorHasItem()) then pcall(pickup, BOX, self.tab) end
+  end
+  local function tipBuy(self, slot)
+    local cost, can = price()
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    if slot.tab == 1 then
+      GameTooltip:AddLine("Open your bank", 1, 0.82, 0); GameTooltip:AddLine("Your first bank slots are free. Click to open them.", 1, 1, 1, true)
+    else
+      GameTooltip:AddLine("Buy a bank bag slot", 1, 0.82, 0)
+      if cost then GameTooltip:AddLine("Costs " .. S.BiBMoney(cost) .. (can and "" or "  |cffff4040(you don't have enough)|r"), 1, 1, 1) end
+      GameTooltip:AddLine("Click to buy it - the game asks first.", 0.6, 0.6, 0.6, true)
+    end
+    GameTooltip:Show()
+  end
+  local function make(i)
+    local b = CreateFrame("Button", nil, bankWin)
+    b:SetSize(SZ, SZ)
+    b.icon = b:CreateTexture(nil, "ARTWORK"); b.icon:SetPoint("TOPLEFT", 1, -1); b.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+    b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b.plus = UI:Text(b, "+", "normal", "CENTER"); b.plus:SetPoint("CENTER")
+    b.num = UI:Text(b, "", "small", "RIGHT"); b.num:SetPoint("BOTTOMRIGHT", -2, 2)
+    edgeLines(b)
+    b:RegisterForClicks("LeftButtonUp"); b:RegisterForDrag("LeftButton")
+    b:SetScript("OnClick", put); b:SetScript("OnReceiveDrag", put); b:SetScript("OnDragStart", take)
+    b:SetScript("OnEnter", function(self)
+      if not self.bought then tipBuy(self, self) return end
+      GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+      if self.has then
+        if GameTooltip.SetBagItem then pcall(GameTooltip.SetBagItem, GameTooltip, BOX, self.tab) end
+        GameTooltip:AddLine(self.free .. " of " .. self.size .. " slots free", 1, 1, 1)
+        GameTooltip:AddLine("Drop another bag here to swap it. Drag this one out to take it off (it has to be empty).", 0.6, 0.6, 0.6, true)
+        only(self.bag)
+      else
+        GameTooltip:AddLine("Bank bag slot", 1, 0.82, 0); GameTooltip:AddLine("Drag a bag from your bags here to use it in the bank.", 1, 1, 1, true)
+      end
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide(); only(nil) end)
+    slots[i] = b
+    return b
+  end
+  -- fighting: a protected button may not hang on the window (it couldn't be moved or closed any more)
+  local function release()
+    if buy then buy.slot = nil; buy:Hide(); buy:ClearAllPoints(); buy:SetParent(UIParent) end
+  end
+  S:On("PLAYER_REGEN_DISABLED", function() release(); if bankWin then bankWin.combatPending = true end end)     -- (redrawn after the fight)
+  local function placeBuy(slot)
+    if combat() then return end
+    if not slot then release() return end
+    if not buy then
+      local ok, f = pcall(CreateFrame, "Button", nil, bankWin, "BankPanelPurchaseButtonScriptTemplate")
+      if not ok or not f then return end
+      buy = f
+      buy:SetAttribute("overrideBankType", BT.Character)
+      buy:SetScript("OnEnter", function(self) if self.slot then tipBuy(self, self.slot) end end)
+      buy:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    buy.slot = slot
+    buy:SetParent(bankWin); buy:ClearAllPoints(); buy:SetAllPoints(slot); buy:SetFrameLevel(slot:GetFrameLevel() + 5); buy:Show()
+  end
+  -- draws the row under the search box; returns its height (0 = not at your own bank, or switched off)
+  function S.BiBBankLit() if over then only(over) end end
+  function S.BiBBankBagRow(live, w)
+    local max = live and BOX and BT and tonumber(ask("FetchMaxNumBankTabs", BT.Character)) or 0
+    local got = max > 0 and ask("FetchPurchasedBankTabData", BT.Character) or nil
+    bankWin.unopened = type(got) == "table" and #got == 0 and price() ~= nil
+    if type(got) ~= "table" or cfg().bankBagRow == false and not bankWin.unopened then     -- (the free first slots always show)
+      for _, b in ipairs(slots) do b:Hide() end
+      placeBuy(nil)
+      return 0
+    end
+    local th, n, nextOne = TH(), 0, nil
+    local per = math.max(1, math.floor((w - 20 + GAP) / (SZ + GAP)))
+    for tab = #got == 0 and 1 or 2, max do
+      n = n + 1
+      local b = slots[n] or make(n)
+      b.tab, b.bought, b.bag = tab, got[tab] ~= nil, (BI.CharacterBankTab_1 or 6) + tab - 1
+      local info = b.bought and slotInfo(BOX, tab) or nil
+      b.has = info and (info.link or info.id or info.icon) and true or false
+      b.size, b.free = b.has and numSlots(b.bag) or 0, 0
+      for s = 1, b.size do if not slotInfo(b.bag, s) then b.free = b.free + 1 end end
+      if not b.bought and not nextOne and tab == #got + 1 then nextOne = b end
+      b.icon:SetTexture(b.has and info.icon or "Interface\\PaperDoll\\UI-PaperDoll-Slot-Bag")
+      b.icon:SetDesaturated(not b.bought or b.has and info.locked and true or false); b.icon:SetAlpha(b.bought and 1 or 0.35)
+      b.num:SetText(b.has and tostring(b.free) or "")
+      b.plus:SetShown(b == nextOne and price() ~= nil)
+      local r, g, bl
+      if b.has and (info.quality or 1) >= 2 then r, g, bl = qColor(info.quality) end
+      if not r then r, g, bl = th.edge[1], th.edge[2], th.edge[3] end
+      setEdge(b, r, g, bl, 1)
+      b:ClearAllPoints()
+      b:SetPoint("TOPLEFT", bankWin, "TOPLEFT", 10 + ((n - 1) % per) * (SZ + GAP), -(HEAD + SEARCH_H + 8 + math.floor((n - 1) / per) * (SZ + GAP)))
+      b:Show()
+    end
+    for i = n + 1, #slots do slots[i]:Hide() end
+    placeBuy(nextOne and price() and nextOne or nil)
+    return math.ceil(n / per) * (SZ + GAP) + (n > 0 and 2 or 0)
+  end
+end
+
 function S:RefreshBiBBank()
   if not bankWin then return end
   local c = cfg()
@@ -4810,14 +4947,15 @@ function S:RefreshBiBBank()
   local fullW = cols * (size + sp) - sp
   local winW = W or (fullW + c.pad * 2 + 6)
   -- tabs wrap onto more rows when they don't fit across the window
+  local bagRow = S.BiBBankBagRow(live, winW)
   local tabRows, tx = 0, 10
   for _, b in ipairs(tabBtns) do
     local w = b.tabW or 60
     if tabRows == 0 or (tx > 10 and tx + w > winW - 10) then tabRows = tabRows + 1; tx = 10 end
-    b:ClearAllPoints(); b:SetPoint("TOPLEFT", bankWin, "TOPLEFT", tx, -(HEAD + SEARCH_H + 8 + (tabRows - 1) * TAB_H))
+    b:ClearAllPoints(); b:SetPoint("TOPLEFT", bankWin, "TOPLEFT", tx, -(HEAD + SEARCH_H + 8 + bagRow + (tabRows - 1) * TAB_H))
     tx = tx + w + 4
   end
-  local top = HEAD + SEARCH_H + 10 + tabRows * TAB_H
+  local top = HEAD + SEARCH_H + 10 + bagRow + tabRows * TAB_H
   bankWin.scroll:ClearAllPoints()
   bankWin.scroll:SetPoint("TOPLEFT", c.pad + 3, -top); bankWin.scroll:SetPoint("BOTTOMRIGHT", -(c.pad + 3), FOOT + 4)
   local y, n, hn, bn = 0, 0, 0, 0
@@ -4960,6 +5098,9 @@ function S:RefreshBiBBank()
   for _, r in ipairs(list) do if r.id then bc[r.id] = (bc[r.id] or 0) + (r.count or 1) end end
   local trackH = layoutTrack(bc, who == charKey(), winW - 20)
   bankWin.scroll:SetPoint("BOTTOMRIGHT", -(c.pad + 3), FOOT + 4 + trackH)
+  local minH = math.min(1300, math.max(200, top + FOOT + 10 + trackH + size))
+  if H then H = math.max(H, minH) end
+  if bankWin.SetResizeBounds then bankWin:SetResizeBounds(250, minH, 1800, 1300) end
   local bodyH
   if W then
     if not sizing then bankWin:SetWidth(W); bankWin:SetHeight(H) end
@@ -4990,6 +5131,9 @@ function S:RefreshBiBBank()
   elseif drawn == 0 and isGuild and total == 0 then
     bankWin.empty:SetText("|cff888888This guild bank has no tabs to show\n(none bought yet, or none you're allowed to see).|r")
     bankWin.empty:Show()
+  elseif drawn == 0 and live and bankWin.unopened then
+    bankWin.empty:SetText("|cff888888Your bank isn't open yet.\nClick the + at the top left to open it.|r")
+    bankWin.empty:Show()
   elseif drawn == 0 then
     bankWin.empty:SetText(active.box and "|cff888888Nothing in this box yet.\nRight-click an item in the bank to put it in.|r" or "|cff888888Everything here is in your boxes.|r")
     bankWin.empty:Show()
@@ -5011,6 +5155,7 @@ function S:RefreshBiBBank()
   bankWin.foot:SetText("|cff888888" .. foot .. "|r")
   if bankWin.gameBtn then bankWin.gameBtn:SetShown(live and true or false) end
   updateDrag(true)
+  S.BiBBankLit()
   if missing then C_Timer.After(0.6, function() if bankWin:IsShown() then S:RefreshBiBBank() end end) end
 end
 
@@ -5143,6 +5288,10 @@ local function bankSortMenu(anchor)
   items[#items + 1] = { text = "Use my bags' sorting", tip = "Copy how B.O.A.B. sorts your bags.", func = function()
     v.sort, v.desc, v.group = c.sort, c.desc, (c.split and "bag") or (c.group and "sections") or "none"; v.noSort = c.noSort and true or false; S:RefreshBiBBank()
   end }
+  if not isGuildView() then
+    items[#items + 1] = { text = "Show the bank's bag slots", checked = c.bankBagRow ~= false, tip = "At the banker: the bags in your bank, to add, swap or take out, and the next slot to buy.",
+      func = function() c.bankBagRow = c.bankBagRow == false; S:RefreshBiBBank() end }
+  end
   items[#items + 1] = { text = "Boxes...", tip = "Your own boxes for sets, mats, collectables...", func = function() later(function() boxesMenu(anchor) end) end }
   if cfg().bankSize then
     items[#items + 1] = { text = "Fit the window to the bank again", tip = "Forget the size you dragged it to.", func = function() cfg().bankSize = nil; S:RefreshBiBBank() end }
@@ -5506,7 +5655,7 @@ local function buildBank()
   end)
   -- at the banker: bring the game's own bank window back for this visit (buying slots, bank bags...)
   bankWin.gameBtn = UI:Button(bankWin, "Game's bank", 90, 18, function() if S.BiBUseGameBank then S.BiBUseGameBank() end end,
-    "Show the game's own bank window for this visit - to buy bank slots or change bank bags. B.O.A.B.'s window comes back next time.")
+    "Show the game's own bank window for this visit - if you ever need something B.O.A.B.'s doesn't have. B.O.A.B.'s window comes back next time.")
   bankWin.gameBtn:SetPoint("BOTTOMRIGHT", -24, 4); bankWin.gameBtn:Hide()
   -- tracked items strip (above the footer)
   local tk = CreateFrame("Frame", nil, bankWin)
@@ -5708,8 +5857,15 @@ local function liveSoon()
   livePending = true
   C_Timer.After(0.05, function() livePending = false; if bankWin:IsShown() then S:RefreshBiBBank() end end)
 end
-for _, ev in ipairs({ "BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED", "PLAYERREAGENTBANKSLOTS_CHANGED", "ITEM_LOCK_CHANGED", "BAG_UPDATE_COOLDOWN", "PLAYERBANKBAGSLOTS_CHANGED" }) do
+for _, ev in ipairs({ "BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED", "PLAYERREAGENTBANKSLOTS_CHANGED", "ITEM_LOCK_CHANGED", "BAG_UPDATE_COOLDOWN", "PLAYERBANKBAGSLOTS_CHANGED", "PLAYER_MONEY" }) do
   S:On(ev, liveSoon)
+end
+-- a bag put in or taken out, or a slot bought: its slots can come a moment later
+for _, ev in ipairs({ "BAG_CONTAINER_UPDATE", "BANK_TABS_CHANGED" }) do
+  S:On(ev, function()
+    if not bankOpen then return end
+    liveSoon(); C_Timer.After(0.6, function() liveSoon(); recordSoon() end); C_Timer.After(2, liveSoon); C_Timer.After(5, liveSoon)
+  end)
 end
 
 -- Guild bank log window: item moves (per tab or all tabs) and the gold log
