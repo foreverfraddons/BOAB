@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 34) end
+if S.ModuleRev then S:ModuleRev("BiB", 35) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -46,6 +46,9 @@ local DEF = {
   bankWindow = true,                 -- at the banker: BiB's bank window instead of the game's
   ellesmere = true,                  -- with EllesmereUI running: its look (rev 29)
   hearth = "bar",                    -- the hearthstone's own button: bar (the active bar) / title / foot / tile / off
+  emptyWith = "empty",               -- the section the free slots join ("empty" = a section of their own)
+  headerFade = false,                -- section names only while the mouse is over their section
+  barFloat = false, barFloatLock = false, barFloatSize = 1, barFloatRow = 12,     -- the active bar on the screen (rev 35)
   barTimers = "strip",               -- the active bar's buff times: strip (under the icon) / one (one number at a time) / wide (beside it)
 }
 own.BiBDEF = DEF                       -- for Host.lua's merge (rev 29): a default doesn't beat a choice
@@ -156,12 +159,14 @@ end
 function own.LookRefresh()
   if not lookQueued or combat() then return end
   lookQueued = false
+  if S.BiBHearth then S.BiBHearth.floatDraw() end
   if S.RefreshBiB then S:RefreshBiB(true) end
   if S.RefreshBiBBank then S:RefreshBiBBank() end
 end
 S:On("PLAYER_REGEN_ENABLED", function() own.LookRefresh() end)
 S.BiBRestyle = function()
   own.SyncTheme(true)
+  if S.BiBHearth then S.BiBHearth.floatDraw() end
   if S.RefreshBiB then S:RefreshBiB(true) end
   if S.RefreshBiBBank then S:RefreshBiBBank() end
 end
@@ -275,13 +280,98 @@ local CAT_RANK, CAT_NAME = {}, {}
 for i, c in ipairs(CATS) do CAT_RANK[c.id] = i; CAT_NAME[c.id] = c.name end
 CAT_RANK.empty = 99; CAT_NAME.empty = "Free slots"
 
+-- your own sections (rev 35): CS.list() = this character's, each like a bank box: { id = "s1", name,
+-- color, border, rule, text, items, out }. The rest of CS is with the bank's boxes (same fill rules).
+local CS = {}
+S.BiBSec = CS
+local NO_SECS, secOk = {}, setmetatable({}, { __mode = "k" })
+-- one set-up for all your characters (rev 35, Options > Behaviour): sections, active bar, bank boxes and
+-- sorting, tracked items and currencies are then kept under "*" instead of the character's name. Every
+-- character's own set-up stays saved. (Not the warband bank's and the guild banks': never per character.)
+function S.BiBShareKey(key)
+  if key and key ~= "account" and cfg().shareAll and not key:find("^guild:") then return "*" end
+  return key
+end
+function S.BiBSetShare(on)
+  local c, me = cfg(), S.BiBCharKey and S.BiBCharKey()
+  on = on and true or nil
+  if not me or c.shareAll == on then return end
+  if S.BiBPerChar then S.BiBPerChar(me) end                -- (there before it's copied)
+  -- on: this character's set-up is the one for all. Off: the character it came from keeps it as it is now,
+  -- every other one gets its own back (one without any, made meanwhile, keeps the shared one too).
+  for _, k in ipairs({ "activeBar", "bagSections", "charBank" }) do
+    local t = type(c[k]) == "table" and c[k] or {}
+    c[k] = t
+    if on then t["*"] = type(t[me]) == "table" and copy(t[me]) or nil
+    else
+      if type(t["*"]) == "table" then
+        if type(t[me]) ~= "table" then t[me] = copy(t["*"]) end
+        if c.shareFrom then t[c.shareFrom] = copy(t["*"]) end
+      end
+      t["*"] = nil
+    end
+  end
+  c.shareAll, c.shareFrom = on, on and me or nil
+  wipe(secOk)
+  S.BiBOrderChanged()
+  if S.BiBHearth then S.BiBHearth.floatDraw(); if S.BiBHearth.drawSetup then S.BiBHearth.drawSetup() end end
+  if S.BiBUpdateCurrencies then S.BiBUpdateCurrencies() end
+end
+function CS.list()
+  local key = S.BiBShareKey(CS.view or (S.BiBCharKey and S.BiBCharKey()))
+  local all = cfg().bagSections
+  local l = key and type(all) == "table" and all[key]
+  if type(l) ~= "table" then return NO_SECS end
+  if not secOk[l] then
+    secOk[l] = true
+    for i = #l, 1, -1 do if type(l[i]) ~= "table" or type(l[i].id) ~= "string" then table.remove(l, i) end end
+    for _, x in ipairs(l) do
+      x.name = type(x.name) == "string" and x.name or "Section"
+      x.items = type(x.items) == "table" and x.items or {}
+      x.out = type(x.out) == "table" and x.out or {}
+      x.color = type(x.color) == "table" and tonumber(x.color[3]) and x.color or { 0.9, 0.75, 0.3 }
+      CAT_NAME[x.id] = x.name
+    end
+  end
+  return l
+end
+function CS.byId(id) for _, x in ipairs(CS.list()) do if x.id == id then return x end end end
+function CS.of(r)
+  local l = CS.list()
+  if #l > 0 and S.BiBBoxOf then return S.BiBBoxOf(r, l) end
+end
+-- save a section order; sections of your other characters keep their place in it
+function S.BiBSaveOrder(ord)
+  local c = cfg()
+  local out, has, theirs = {}, {}, {}
+  for i, id in ipairs(ord) do out[i] = id; has[id] = true end
+  for _, l in pairs(type(c.bagSections) == "table" and c.bagSections or {}) do
+    if type(l) == "table" then for _, x in ipairs(l) do if type(x) == "table" and x.id then theirs[x.id] = true end end end
+  end
+  local prev
+  for _, id in ipairs(type(c.order) == "table" and c.order or {}) do
+    if not has[id] and theirs[id] then
+      local at = 1
+      for i, x in ipairs(out) do if x == prev then at = i + 1 end end
+      table.insert(out, at, id); has[id] = true
+    end
+    if has[id] then prev = id end
+  end
+  c.order = out
+end
+-- the section the free slots are shown in, or nil when they have their own
+function S.BiBFreeIn()
+  local id = cfg().emptyWith
+  if type(id) == "string" and id ~= "empty" and (CAT_RANK[id] or CS.byId(id)) then return id end
+end
+
 -- your section order (Options > Sections): ids top to bottom. "empty" (Free slots) is in it too
 -- since rev 30 (last by default), so a section can go under the free slots - like the class box
 -- moved to the Bottom (user 2026-12-23: "Not sorting class section down like intended").
 function S.BiBOrder()
   local c = cfg()
   local out, seen = {}, {}
-  for _, id in ipairs(type(c.order) == "table" and c.order or {}) do if CAT_NAME[id] and not seen[id] then seen[id] = true; out[#out + 1] = id end end
+  for _, id in ipairs(type(c.order) == "table" and c.order or {}) do if (CAT_RANK[id] or CS.byId(id)) and not seen[id] then seen[id] = true; out[#out + 1] = id end end
   -- a section that isn't in your saved order yet (new in an update) goes in after the one before
   -- it in the default order, not to the end
   for i, cat in ipairs(CATS) do
@@ -296,6 +386,10 @@ function S.BiBOrder()
       table.insert(out, at, cat.id)
     end
   end
+  -- your own sections that aren't in it yet: at the top, under New items
+  local spot = 0
+  for i, x in ipairs(out) do if x == "new" then spot = i end end
+  for _, x in ipairs(CS.list()) do if not seen[x.id] then seen[x.id] = true; spot = spot + 1; table.insert(out, spot, x.id) end end
   -- no "empty" in it yet (no order of your own, or one saved before rev 30): free slots go last,
   -- with the sections of types ticked "Bottom" (Type order) under them - and the class section
   -- under those when your saved order ends with it (you sent it to the Bottom)
@@ -339,7 +433,7 @@ function S.BiBMoveSection(id, how)
   table.remove(ord, at)
   local to = (how == "top" and 1) or (how == "bottom" and #ord + 1) or math.max(1, math.min(#ord + 1, at + how))
   table.insert(ord, to, id)
-  cfg().order = ord
+  S.BiBSaveOrder(ord)
   S.BiBOrderChanged()
 end
 S.BiBCategories = CATS
@@ -413,6 +507,8 @@ local function classColor()
 end
 
 local function category(r, c, noNew)
+  local own1 = CS.of(r)                                   -- your own sections come before everything
+  if own1 then return own1.id end
   if r.new and c.newFirst and c.cats.new ~= false and not noNew then return "new" end
   if r.quality == 0 and c.cats.junk ~= false then return "junk" end
   if c.cats.class ~= false and classItem(r) then return "class" end
@@ -504,7 +600,7 @@ local function bottomChange(change)
         table.remove(ord, at(s)); table.insert(ord, at("empty"), s)
       end
     end
-    c.order = ord
+    S.BiBSaveOrder(ord)
   end
 end
 S.BiBBottomChange = bottomChange
@@ -605,7 +701,7 @@ S.BiBScan = scan
 local REAGENT_NAME = "Reagent bag"
 
 -- the sections to draw, in order: { id, name, items }
-local function sections(list, c, onlyBag)
+local function sections(list, c, onlyBag, holes)
   local out, byId = {}, {}
   local ranks = {}
   for i, id in ipairs(S.BiBOrder()) do ranks[id] = i end
@@ -616,20 +712,36 @@ local function sections(list, c, onlyBag)
     if not s then s = { id = id, name = name, rank = rank, items = {}, empties = {} }; byId[id] = s; out[#out + 1] = s end
     return s
   end
+  local function mine(x)
+    local s = sec(x.id, x.name, ranks[x.id] or 50)
+    s.name, s.custom, s.color, s.box = x.name, x, x.color, x.border and true or false
+    return s
+  end
   for _, r in ipairs(list) do
     if onlyBag == nil or r.bag == onlyBag then
       local s
-      if c.reagentSplit and reagentBag and r.bag == reagentBag then s = sec("reagent", REAGENT_NAME, 200)
+      if c.reagentSplit and reagentBag and r.bag == reagentBag and (c.split or not c.group or CAT_RANK[r.cat]) then s = sec("reagent", REAGENT_NAME, 200)
       elseif c.split then s = sec("bag" .. r.bag, bagName(r.bag), r.bag)
       elseif c.group then
         if r.empty then s = sec("empty", CAT_NAME.empty, ranks.empty or 99) else s = sec(r.cat, CAT_NAME[r.cat] or r.cat, ranks[r.cat] or 50) end
+        if not s.color and not CAT_RANK[r.cat] then local x = CS.byId(r.cat); if x then mine(x) end end
         if r.cat == "class" and not s.color then
+          s.box = true
           local _, cname = myClass()
           s.name = cname and (cname .. " items") or s.name
           s.color = classColor()
         end
       else s = sec("all", "", 1) end
       if r.empty then s.empties[#s.empties + 1] = r else s.items[#s.items + 1] = r end
+    end
+  end
+  if c.group and not c.split then
+    -- your own sections show in the bags even while nothing is in them: a tile to drop items on
+    if holes and onlyBag == nil then for _, x in ipairs(CS.list()) do mine(x).hole = true end end
+    -- free slots that join another section; in its place while nothing is in it
+    local to, e = S.BiBFreeIn(), byId.empty
+    if to and e then
+      if byId[to] then byId[to].empties, e.empties = e.empties, {} else e.rank = ranks[to] or e.rank end
     end
   end
   table.sort(out, function(a, b) return a.rank < b.rank end)
@@ -657,7 +769,7 @@ local function sections(list, c, onlyBag)
     if c.split and #s.bottom > 0 and #s.bottom == #s.items then s.rank = s.rank + 1000 end
   end
   table.sort(out, function(a, b) return a.rank < b.rank end)
-  for i = #out, 1, -1 do if #out[i].items == 0 then table.remove(out, i) end end
+  for i = #out, 1, -1 do if #out[i].items == 0 and not out[i].hole then table.remove(out, i) end end
   return out
 end
 S.BiBSections = sections
@@ -874,6 +986,7 @@ local function trackMenu(self, btn)
       S.BiBTrack(id, not on)
       S:Print(on and "No longer tracked." or ("Tracked - see the bottom of your bank window (" .. (S.standalone and "/boab bank" or "/ccenter bank") .. ")."))
     end },
+    { text = "Put it in a section...", func = function() C_Timer.After(0, function() CS.itemMenu(self, id) end) end },
     id ~= 6948 and { text = S.BiBHearth.find(id) and "Take it off the active bar" or "Put it on the active bar", func = function()
       if S.BiBHearth.find(id) then S.BiBHearth.remove(id) else S.BiBHearth.add(id) end
     end } or nil,
@@ -994,6 +1107,26 @@ local function header(i)
     headers[i] = h
   end
   return h
+end
+
+-- section names that only show while the mouse is over their section: names = { { fs, id, x, y, w, h } }
+-- in host's coordinates, alpha = { [id] = how visible } (kept over a new layout)
+function S.BiBFadeNames(host, scroll, names, alpha, el)
+  local left, top = host:GetLeft(), host:GetTop()
+  if not left or not top or not GetCursorPosition then return end
+  local over = scroll:IsMouseOver()
+  local s = host:GetEffectiveScale() or 1
+  local mx, my = GetCursorPosition()
+  mx, my = mx / s - left, top - my / s
+  for _, n in ipairs(names) do
+    local want = over and mx >= n.x and mx <= n.x + n.w and my >= n.y and my <= n.y + n.h and 1 or 0
+    local a = alpha[n.id] or 0
+    if a ~= want then
+      a = want == 1 and math.min(1, a + el * 6) or math.max(0, a - el * 3)
+      alpha[n.id] = a
+      n.fs:SetAlpha(a)
+    end
+  end
 end
 
 local function applyBackground(c)
@@ -1249,7 +1382,7 @@ do
   function HS.list()
     local c = cfg()
     c.activeBar = type(c.activeBar) == "table" and c.activeBar or {}
-    local key = S.BiBCharKey and S.BiBCharKey()
+    local key = S.BiBShareKey(S.BiBCharKey and S.BiBCharKey())
     if not key then return {} end                        -- (not known yet while logging in)
     if type(c.activeBar[key]) ~= "table" then c.activeBar[key] = {} end
     return c.activeBar[key]
@@ -1260,6 +1393,7 @@ do
   end
   function HS.changed()
     S:RefreshBiB(true)
+    HS.floatDraw()
     if HS.drawSetup then HS.drawSetup() end
   end
   function HS.add(id)
@@ -1477,15 +1611,17 @@ do
     return true
   end
 
-  local function card(key, parent)
-    local f = cards[key]
+  local floats = {}                         -- the tiles of the bar on the screen (reset() leaves them alone)
+  local function card(key, parent, store)
+    store = store or cards
+    local f = store[key]
     if not f then
       f = CreateFrame("Frame", nil, parent)
       f.holders = {}
       f.name = UI:Text(f, "", "normal"); f.home = UI:Text(f, "", "small"); f.state = UI:Text(f, "", "small", "RIGHT")
       for _, t in ipairs({ f.name, f.home, f.state }) do t:SetWordWrap(false) end
       UI:Skin(f, function(self, th) UI.Flat(self, th.panel2, 1, th.edge, 1) end)
-      cards[key] = f
+      store[key] = f
     end
     f:SetFrameLevel(parent:GetFrameLevel() + 4)
     f:ClearAllPoints(); f:Show()
@@ -1548,8 +1684,8 @@ do
   end
 
   -- one item's tile ----------------------------------------------------------
-  local function tile(i)
-    local f = card("item" .. i, win)
+  local function tile(i, parent)
+    local f = card("item" .. i, parent or win, parent and floats or nil)
     f.kind = "item"
     if not f.top then
       f.name:Hide(); f.home:Hide(); f.state:Hide()
@@ -1809,7 +1945,9 @@ do
       end
     end
     setup.none:SetShown(#l == 0)
-    setup:SetHeight(158 + math.max(2, #l) * 26)
+    setup:SetHeight(250 + math.max(2, #l) * 26)
+    setup.float:SetChecked(cfg().barFloat); setup.lock:SetChecked(cfg().barFloatLock)
+    setup.size:SetValue(cfg().barFloatSize); setup.row:SetValue(cfg().barFloatRow)
   end
   local drawQueued
   S:On("GET_ITEM_INFO_RECEIVED", function()
@@ -1844,6 +1982,16 @@ do
       end
       setup:SetScript("OnReceiveDrag", function() HS.drop() end)
       setup:HookScript("OnMouseUp", function() HS.drop() end)
+      -- the bar on the screen
+      setup.float = UI:Check(setup, "Show it on the screen too", false, function(v) cfg().barFloat = v; HS.floatDraw(); if S.BiBOptionsRefresh then S.BiBOptionsRefresh() end end,
+        "It stays there with your bags closed, and works in a fight. Move it by the grip at its left end or in EllesmereUI's Unlock Mode, and drag its corner to resize it.")
+      setup.float:SetPoint("BOTTOMLEFT", 18, 102)
+      setup.lock = UI:Check(setup, "Lock it in place", false, function(v) cfg().barFloatLock = v; HS.floatDraw() end, "Hides the grips you move and resize it by.")
+      setup.lock:SetPoint("BOTTOMLEFT", 230, 102)
+      setup.size = UI:Slider(setup, 394, "Size on the screen", 0.6, 2, 0.05, 1, function(v) cfg().barFloatSize = v; HS.floatDraw() end, function(v) return string.format("%d%%", v * 100 + 0.5) end)
+      setup.size:SetPoint("BOTTOMLEFT", 18, 72)
+      setup.row = UI:Slider(setup, 394, "Tiles in a row", 1, MAX + 1, 1, 12, function(v) cfg().barFloatRow = v; HS.floatDraw() end)
+      setup.row:SetPoint("BOTTOMLEFT", 18, 44)
       local add = UI:Button(setup, "Add from your bags...", 160, 22, function(self) bagMenu(self) end, "Tick the items you want on the bar.")
       add:SetPoint("BOTTOMLEFT", 16, 14)
       local done = UI:Button(setup, "Done", 70, 22, function() setup:Hide() end); done:SetPoint("BOTTOMRIGHT", -16, 14)
@@ -1851,6 +1999,248 @@ do
     end
     setup:Show(); setup:Raise(); HS.drawSetup()
   end
+  -- the bar on the screen (rev 35, user 2026-12-24: "show active bar on screen without bag open that you
+  -- can move around, make it movable in ellesmere unlock mode aswell") ------------------------------
+  -- Real secure buttons that use the item by its ID, so both clicks work in a fight - which also means
+  -- the bar can't be built, moved or hidden in one: that waits for its end (floatLate).
+  do
+    local bar, grip, corner, late, clicks, items = nil, nil, nil, false, {}, {}
+    local function count(id)
+      local f = (C_Item and C_Item.GetItemCount) or GetItemCount
+      local ok, n = pcall(function() return f and f(id) end)
+      return ok and tonumber(clean(n)) or 0
+    end
+    function HS.floatOn() return S:BiBIsOn() and cfg().barFloat == true end
+    local pinning
+    function HS.floatPlace(force)
+      if not bar or combat() then return end
+      local e = HS.eui and rawget(_G, "EllesmereUI")
+      if e then
+        -- while Unlock Mode is open the bar stays where its mover has it
+        if HS.unlock and not force and (bar:GetNumPoints() or 0) > 0 then return end
+        -- linked to another element there: EllesmereUI places it
+        if not pinning and e.IsUnlockAnchored and e.ReapplyUnlockAnchor then
+          local ok, tied = pcall(e.IsUnlockAnchored, "CCBOAB_ActiveBar")
+          if ok and tied then
+            pinning = true; pcall(e.ReapplyUnlockAnchor, "CCBOAB_ActiveBar"); pinning = false
+            if (bar:GetNumPoints() or 0) > 0 then return end       -- (what it's linked to can be missing)
+          end
+        end
+      end
+      local s, at = bar:GetScale() or 1, cfg().barAt
+      bar:ClearAllPoints()
+      if type(at) == "table" and tonumber(at[1]) and tonumber(at[2]) then bar:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", at[1] / s, at[2] / s)
+      else bar:SetPoint("CENTER", UIParent, "CENTER", 0, -180 / s) end
+    end
+    local function keep()
+      local l, t, s = bar:GetLeft(), bar:GetTop(), bar:GetScale() or 1
+      if l and t then cfg().barAt = { l * s, t * s } end
+    end
+    -- the corner grip: the bar grows with the mouse; with Shift held its row gets longer or shorter
+    local function resize()
+      local z = bar.sizing
+      if combat() or HS.fighting or not z then return end
+      local u = UIParent:GetEffectiveScale() or 1
+      local x, y = GetCursorPosition()
+      local w, h = z.w + (x / u - z.x), z.h + (z.y - y / u)         -- how big it should be now, in screen units
+      local c = cfg()
+      z.row = z.row or (IsShiftKeyDown and IsShiftKeyDown()) or false  -- (stays that way until you let go)
+      if z.row then
+        local per = math.max(1, math.floor((w / (bar.s or 1) + 4) / (tileSize(math.huge) + 4) + 0.5))
+        if per >= #items then per = MAX + 1 end                     -- (everything in one row, also what you add later)
+        if per ~= c.barFloatRow then c.barFloatRow = per; HS.floatDraw() end
+      else
+        local s = z.s * (w * z.w + h * z.h) / (z.w * z.w + z.h * z.h)   -- along the bar's diagonal
+        s = math.max(0.6, math.min(2, math.floor(s * 50 + 0.5) / 50))
+        if s ~= c.barFloatSize then c.barFloatSize = s; HS.floatDraw() end
+      end
+    end
+    local function stop()
+      if bar and bar.sizing then
+        bar.sizing = nil; corner:SetScript("OnUpdate", nil)
+        if HS.drawSetup then HS.drawSetup() end
+      end
+      if not (bar and bar.moving) then return end
+      bar.moving = nil
+      bar:StopMovingOrSizing(); keep(); HS.floatPlace()
+    end
+    local function gripMenu(self)
+      UI:Menu(self, { { text = "Active bar", title = true },
+        { text = "Set up the active bar...", func = function() HS.setup() end },
+        { text = "Lock it in place", tip = "Hides the grips. Unlock it again in the set-up window.", func = function() cfg().barFloatLock = true; HS.floatDraw(); if HS.drawSetup then HS.drawSetup() end end },
+        { text = "Back to the middle of the screen", func = function() cfg().barAt = nil; HS.floatDraw() end },
+        { text = "Take it off the screen", func = function() cfg().barFloat = false; HS.floatDraw(); if HS.drawSetup then HS.drawSetup() end end } })
+    end
+    local function build()
+      bar = CreateFrame("Frame", "CCBOAB_ActiveBar", UIParent)
+      bar:SetFrameStrata("LOW"); bar:SetMovable(true); bar:SetClampedToScreen(true); bar:SetSize(BAR_H, BAR_H)
+      if bar.SetDontSavePosition then bar:SetDontSavePosition(true) end
+      local acc = 0
+      bar:SetScript("OnUpdate", function(_, el) acc = acc + el; if acc >= 0.5 then acc = 0; HS.floatText() end end)
+      grip = CreateFrame("Button", nil, bar)
+      grip:SetPoint("TOPRIGHT", bar, "TOPLEFT", -3, 0); grip:SetSize(10, BAR_H)
+      grip.bg = grip:CreateTexture(nil, "ARTWORK"); grip.bg:SetPoint("TOPLEFT", 3, 0); grip.bg:SetPoint("BOTTOMRIGHT", -3, 0)
+      grip:SetAlpha(0.35)
+      grip:RegisterForDrag("LeftButton"); grip:RegisterForClicks("RightButtonUp")
+      grip:SetScript("OnDragStart", function() if not combat() and not HS.fighting then bar.moving = true; bar:StartMoving() end end)
+      grip:SetScript("OnDragStop", stop)
+      grip:SetScript("OnClick", gripMenu)
+      grip:SetScript("OnEnter", function(self)
+        self:SetAlpha(1)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("Active bar")
+        GameTooltip:AddLine("Drag to move it (not in a fight). Right-click for more.", 1, 1, 1, true); GameTooltip:Show()
+      end)
+      grip:SetScript("OnLeave", function(self) self:SetAlpha(0.35); GameTooltip:Hide() end)
+      corner = CreateFrame("Button", nil, bar)
+      corner:SetSize(14, 14); corner:SetPoint("TOPLEFT", bar, "BOTTOMRIGHT", -5, 5)
+      corner:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+      corner:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+      corner:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+      corner:RegisterForClicks("RightButtonUp")
+      corner:SetScript("OnMouseDown", function(self, btn)
+        if btn ~= "LeftButton" or combat() or HS.fighting then return end
+        keep(); HS.floatPlace()                                       -- (held by its top left corner from now on)
+        local u, s = UIParent:GetEffectiveScale() or 1, bar.s or 1
+        local x, y = GetCursorPosition()
+        bar.sizing = { x = x / u, y = y / u, s = s, w = bar.w * s, h = bar.h * s }
+        self:SetScript("OnUpdate", resize)
+      end)
+      HS.floatCorner = corner
+      corner:SetScript("OnMouseUp", stop)
+      corner:SetScript("OnHide", stop)
+      corner:SetScript("OnClick", function() cfg().barFloatSize, cfg().barFloatRow = 1, 12; HS.floatDraw(); if HS.drawSetup then HS.drawSetup() end end)
+      corner:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("Resize the active bar")
+        GameTooltip:AddLine("Drag to make it bigger or smaller. Hold Shift while you drag to choose how many tiles fit in a row. Right-click for the usual size.", 1, 1, 1, true); GameTooltip:Show()
+      end)
+      corner:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    local function click(i)
+      local b = clicks[i]
+      if b then return b end
+      b = CreateFrame("Button", "CCBOAB_Active" .. i, bar, "SecureActionButtonTemplate"); clicks[i] = b
+      b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+      b:SetAttribute("useOnKeyDown", false); b:SetAttribute("type", "item")
+      b.hl = b:CreateTexture(nil, "HIGHLIGHT"); b.hl:SetAllPoints(); b.hl:SetColorTexture(1, 1, 1, 0.1)
+      -- an item on the cursor goes on the bar instead
+      b:SetScript("OnReceiveDrag", function() if not combat() then HS.drop() end end)
+      b:SetScript("PreClick", function(self)
+        if combat() or not (CursorHasItem and CursorHasItem()) then return end
+        self:SetAttribute("type", nil); self.held = true
+      end)
+      b:SetScript("PostClick", function(self)
+        if not self.held then return end
+        self.held = nil
+        if combat() then late = true return end
+        self:SetAttribute("type", "item"); HS.drop()
+      end)
+      b:SetScript("OnEnter", function(self)
+        local t = self.t
+        if not t then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if GameTooltip.SetItemByID then GameTooltip:SetItemByID(t.id) end
+        HS.tipLines(t); GameTooltip:Show()
+      end)
+      b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      return b
+    end
+    function HS.floatText()
+      if not (bar and bar:IsShown()) then return end
+      for _, t in ipairs(items) do
+        t.total = count(t.id); t.worn = t.total == 0 and worn(t.id)
+        local gone = t.total == 0 and not t.worn
+        t.f.icon:SetDesaturated(gone); t.f.icon:SetAlpha(gone and 0.55 or 1)
+        texts(t)
+      end
+    end
+    function HS.floatDraw()
+      if not S.db then return end
+      if combat() then late = true return end
+      late = false
+      if not HS.floatOn() then if bar then stop(); bar:Hide() end return end
+      if not bar then build() end
+      wipe(items)
+      local stone = HS.mode() == "bar" and count(HEARTH) > 0
+      bar.stone = stone
+      if stone then items[1] = { id = HEARTH, e = { id = HEARTH, warn = false } } end
+      for _, e in ipairs(HS.list()) do items[#items + 1] = { id = e.id, e = e } end
+      if #items == 0 and HS.unlock then items[1] = { id = HEARTH, e = { id = HEARTH, warn = false } } end      -- something to move
+      local tw, tall = tileSize(math.huge)
+      local perRow = math.max(1, math.floor(tonumber(cfg().barFloatRow) or 12))
+      for _, f in pairs(floats) do f:Hide() end
+      for _, b in ipairs(clicks) do b:Hide() end
+      for i, t in ipairs(items) do
+        local f = tile(i, bar)
+        local col, row = (i - 1) % perRow, math.floor((i - 1) / perRow)
+        t.f, f.t, f.slotBtn = f, t, nil
+        f:SetSize(tw, tall); f:SetPoint("TOPLEFT", bar, "TOPLEFT", col * (tw + 4), -row * (tall + 4))
+        local ok, icon = pcall(function() return C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(t.id) end)
+        f.icon:SetTexture(ok and icon or QMARK); f.icon:Show()
+        local b = click(i)
+        b.t = t
+        b:SetAttribute("type", "item"); b:SetAttribute("item", "item:" .. t.id)
+        b:ClearAllPoints(); b:SetAllPoints(f); b:SetFrameLevel(f:GetFrameLevel() + 10); b:Show()
+      end
+      local cols = math.min(perRow, math.max(1, #items))
+      local w, h = cols * (tw + 4) - 4, math.ceil(math.max(1, #items) / perRow) * (tall + 4) - 4
+      local s = math.max(0.4, math.min(3, tonumber(cfg().barFloatSize) or 1))
+      local new = bar.w ~= w or bar.h ~= h or bar.s ~= s
+      bar.w, bar.h, bar.s = w, h, s
+      bar:SetScale(s); bar:SetSize(w, h)
+      -- the grips stay on the screen too
+      if cfg().barFloatLock or HS.unlock then bar:SetClampRectInsets(0, 0, 0, 0) else bar:SetClampRectInsets(-13, 9, 0, -9) end
+      if not bar.moving then HS.floatPlace() end
+      grip:SetHeight(BAR_H); grip:SetShown(not cfg().barFloatLock and not HS.unlock)
+      corner:SetShown(not cfg().barFloatLock and not HS.unlock); corner:SetFrameLevel(bar:GetFrameLevel() + 30)
+      local g = TH().gold; grip.bg:SetColorTexture(g[1], g[2], g[3], 1)
+      bar:SetShown(#items > 0)
+      HS.floatText()
+      local e = new and rawget(_G, "EllesmereUI")
+      if e and HS.eui and e.NotifyElementResized then pcall(e.NotifyElementResized, "CCBOAB_ActiveBar") end
+    end
+    S:On("PLAYER_REGEN_DISABLED", stop)
+    S:On("PLAYER_REGEN_ENABLED", function() if late then HS.floatDraw() end end)
+    S:On("BAG_UPDATE_DELAYED", function()
+      if not (S.db and HS.floatOn()) then return end
+      if bar and HS.mode() == "bar" and bar.stone ~= (count(HEARTH) > 0) then HS.floatDraw() else HS.floatText() end
+    end)
+
+    -- EllesmereUI's Unlock Mode, through its plugin API only (PLUGINS_API.md, like EverArrow's Ellesmere.lua).
+    -- The spot is kept here either way.
+    local function register()
+      local e = not rawget(_G, "EUI_CLIENT_BLOCKED") and rawget(_G, "EllesmereUI")
+      if HS.eui or type(e) ~= "table" or not (e.MakeUnlockElement and e.RegisterUnlockElements) then return end
+      local ok, el = pcall(e.MakeUnlockElement, {
+        key = "CCBOAB_ActiveBar", label = "B.O.A.B.: Active bar", group = "B.O.A.B.", order = 1, noInitHook = true, noSpecLayout = true,
+        getFrame = function() return bar end,
+        getSize = function() if bar then return bar:GetSize() end return BAR_H, BAR_H end,
+        isHidden = function() return not (bar and HS.floatOn()) end,
+        loadPos = function()
+          local at, s = cfg().barAt, bar and bar:GetScale() or 1
+          if type(at) ~= "table" then return nil end
+          return { point = "TOPLEFT", relPoint = "TOPLEFT", x = at[1] / s, y = (at[2] - (UIParent:GetHeight() or 768)) / s }
+        end,
+        savePos = function(_, point, relPoint, x, y)
+          if not (bar and point) or combat() then return end
+          relPoint, x, y = relPoint or point, x or 0, y or 0
+          -- its movers hand over the centre in screen units; a frame reads its own units (its size), like loadPos gives
+          if point == "CENTER" and relPoint == "CENTER" then local s = bar:GetScale() or 1; x, y = x / s, y / s end
+          bar:ClearAllPoints(); bar:SetPoint(point, UIParent, relPoint, x, y)
+          keep()
+        end,
+        clearPos = function() cfg().barAt = nil end,
+        applyPos = function() HS.floatPlace(true) end,
+      })
+      if not ok or type(el) ~= "table" then return end
+      HS.eui = pcall(e.RegisterUnlockElements, e, { el }, "CCBOAB")
+      if e.RegisterUnlockModeListener then
+        pcall(e.RegisterUnlockModeListener, e, "CCBOAB", function(active) HS.unlock = active and true or nil; HS.floatDraw() end)
+      end
+    end
+    S:On("PLAYER_ENTERING_WORLD", function() C_Timer.After(1, function() HS.floatDraw() end); C_Timer.After(2, register) end)
+    S:On("ADDON_LOADED", function(_, name) if name == "EllesmereUI" then C_Timer.After(1, register) end end)
+  end
+
   -- the item menu's line (ItemRightClickMenu), like "Track in B.O.A.B.'s bank"
   S.ItemMenuExtras = S.ItemMenuExtras or {}
   table.insert(S.ItemMenuExtras, function(add, id)
@@ -1927,9 +2317,13 @@ local function layout()
   for _, b in pairs(btns) do b:Hide() end
   for _, h in ipairs(headers) do h:Hide() end
   wipe(placed)
-  local secs = sections(HS.pull(list, fullW), c, onlyBag)      -- the hearthstone has its own button (rev 32)
+  local secs = sections(HS.pull(list, fullW), c, onlyBag, true)      -- the hearthstone has its own button (rev 32)
   local nh = 0
+  win.names, win.nameAlpha = {}, win.nameAlpha or {}
+  CS.clear()
   local function place(s, x0, y0, bw)
+    local wide = math.max(size, bw * cell - sp)
+    local tall = hdrH + math.max(1, math.ceil(#s.items / bw)) * cell - sp
     if hdrH > 0 and s.name ~= "" then
       nh = nh + 1
       local h = header(nh)
@@ -1938,6 +2332,10 @@ local function layout()
       local ef = euiFont()
       if ef then pcall(h.SetFont, h, ef, 11, "") else h:SetFontObject(UI.fSmall) end
       h:SetText(s.name); h:SetTextColor(UI.C(s.color or TH().gold)); h:Show()
+      if c.headerFade then
+        h:SetAlpha(win.nameAlpha[s.id] or 0)
+        win.names[nh] = { fs = h, id = s.id, x = x0, y = y0, w = wide, h = tall }
+      else h:SetAlpha(1) end
     end
     for i, r in ipairs(s.items) do
       local b = getButton(r.bag, r.slot)
@@ -1951,13 +2349,23 @@ local function layout()
         placed[r.bag .. ":" .. r.slot] = true
       end
     end
-    return hdrH + math.ceil(#s.items / bw) * cell - sp
+    if s.custom then
+      -- free slots that joined it stay reachable: only the name and the items take a dropped item
+      local n = #s.items
+      for i, x in ipairs(s.items) do if x.empty then n = i - 1 break end end
+      if n == #s.items then CS.zone(s.custom, x0, y0, wide, tall)
+      elseif n == 0 then CS.zone(s.custom, x0, y0, wide, math.max(8, hdrH))
+      elseif n < bw then CS.zone(s.custom, x0, y0, n * cell - sp, hdrH + size)
+      else CS.zone(s.custom, x0, y0, wide, hdrH + math.floor(n / bw) * cell - sp) end
+    end
+    if #s.items == 0 then CS.hole(s.custom, x0, y0 + hdrH, size) end
+    return tall
   end
   -- the reagent bag gets its own bordered box at the bottom
   local reagent
   for i = #secs, 1, -1 do if secs[i].id == "reagent" then reagent = table.remove(secs, i) end end
   local y = 0
-  -- the class section: full width, in a box with a border in your class colour (rev 29)
+  -- the class section, and your own ones with a border: full width, in a box in their colour (rev 29)
   if not win.classBox then
     win.classBox = CreateFrame("Frame", nil, win.content)
     edgeLines(win.classBox)
@@ -1967,7 +2375,7 @@ local function layout()
   local function boxed(s, y0)
     local inset = 5
     local h = place(s, 0, y0 + inset, cols)
-    local box, col = win.classBox, s.color or TH().gold
+    local box, col = s.custom and CS.frame(edgeLines) or win.classBox, s.color or TH().gold
     box:ClearAllPoints()
     box:SetPoint("TOPLEFT", win.content, "TOPLEFT", -inset, -y0)
     box:SetSize(fullW + inset * 2, h + inset * 2)
@@ -1980,7 +2388,7 @@ local function layout()
   local tileW, tileH = HS.tile(size, cell, sp)
   local besideX = tileW > 0 and tileW + math.max(c.gap, sp + 4) or 0
   local beside = tileW > 0 and math.floor((fullW - besideX + sp) / cell) or 0
-  if tileW > 0 and (beside < 3 or not secs[1] or secs[1].id == "class") then
+  if tileW > 0 and (beside < 3 or not secs[1] or secs[1].box) then
     y = tileH + (secs[1] and c.gap or 0); beside = 0
   end
   if c.flow and (c.group or c.split) then
@@ -1988,7 +2396,7 @@ local function layout()
     local x, shelfH = 0, 0
     if beside > 0 then x, shelfH = besideX, tileH end
     for si, s in ipairs(secs) do
-     if s.id == "class" then
+     if s.box then
       if x > 0 then y = y + shelfH + c.gap; x = 0; shelfH = 0 end
       y = y + boxed(s, y) + c.gap
       shelfH = 0; x = 0
@@ -2001,11 +2409,11 @@ local function layout()
       x = x + wpx + math.max(c.gap, sp + 4)
      end
     end
-    if x == 0 and shelfH == 0 and y > 0 and secs[#secs] and secs[#secs].id == "class" then y = y - c.gap end
+    if x == 0 and shelfH == 0 and y > 0 and secs[#secs] and secs[#secs].box then y = y - c.gap end
     y = y + shelfH
   else
     for i, s in ipairs(secs) do
-      if s.id == "class" then y = y + boxed(s, y)
+      if s.box then y = y + boxed(s, y)
       elseif i == 1 and beside > 0 then y = y + math.max(tileH, place(s, besideX, y, beside))
       else y = y + place(s, 0, y, cols) end
       if i < #secs then y = y + c.gap end
@@ -2063,6 +2471,7 @@ local function layout()
   applyBackground(c)
   if refreshBagBar then refreshBagBar() end
   HS.text(); HS.attach()
+  CS.cursor()
   dimAll()
   win.slotSig = slotSig()
   win.laidOut = true
@@ -2235,7 +2644,8 @@ local function sortMenu(self)
     func = function() c.group = not c.group; if c.group then c.split = false end; S:RefreshBiB(true) end }
   items[#items + 1] = { text = "One section per bag", checked = c.split, keep = true,
     func = function() c.split = not c.split; S:RefreshBiB(true) end }
-  items[#items + 1] = { text = "Section order...", tip = "Pick which kinds of items come first and which go last.", func = function() S:ShowBiBOptions(2) end }
+  items[#items + 1] = { text = "Section order...", tip = "Pick which kinds of items come first and which go last.", func = function() S:ShowBiBOptions(3) end }
+  items[#items + 1] = { text = "My sections...", tip = "Make sections of your own and choose what goes in them.", func = function() C_Timer.After(0, function() CS.manage(self) end) end }
   items[#items + 1] = { text = "Currencies to show...", tip = "Pick currencies to show along the bottom, next to your gold.",
     func = function() if S.BiBCurrencyMenu then C_Timer.After(0, function() S.BiBCurrencyMenu(win and win.currBtn or self) end) end end }
   items[#items + 1] = { text = "More options...", func = function() S:ShowBiBOptions() end }
@@ -2308,6 +2718,7 @@ local function build(hidden)
   win:HookScript("OnUpdate", function(_, el)
     t = t + el
     HS.tick(el)
+    if win.names and win.names[1] then S.BiBFadeNames(win.content, win.scroll, win.names, win.nameAlpha, el) end
     if win.anyNew then
       local a = 0.35 + 0.3 * math.sin(t * 4)
       for _, b in pairs(btns) do if b.bibGlow:IsShown() then b.bibGlow:SetAlpha(a) end end
@@ -2410,6 +2821,7 @@ function S:SetBiBOn(on)
     S:HideBiB()
     S:Print("B.O.A.B. off - the game's own bags are back.")
   end
+  S.BiBHearth.floatDraw()
   if S.BiBApplyBankTakeover then S.BiBApplyBankTakeover() end
   if S.RefreshCurrent then pcall(S.RefreshCurrent, S) end
   if S.QuickBarLayout then pcall(S.QuickBarLayout, S) end
@@ -2586,7 +2998,13 @@ function S:ShowBiBOptions(tab)
   check(p, "group", "Group into sections", "Equipment, consumables, trade goods, junk... each in its own section.", function(v) if v then cfg().split = false end end)
   check(p, "split", "One section per bag instead", nil, function(v) if v then cfg().group = false end end)
   check(p, "flow", "Small sections side by side", "Packs little sections next to each other instead of one per row.")
-  check(p, "headers", "Section titles")
+  label(p, "Section names")
+  local function nameMode() return cfg().headers == false and "hide" or cfg().headerFade and "hover" or "show" end
+  local nameDrop = UI:Dropdown(p, 200, {
+    { value = "show", text = "Always show them" }, { value = "hover", text = "Fade in on mouse-over" }, { value = "hide", text = "Hide them" },
+  }, nameMode(), function(v) cfg().headers, cfg().headerFade = v ~= "hide", v == "hover"; re(); if S.RefreshBiBBank then S:RefreshBiBBank() end end)
+  nameDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
+  ctl[#ctl + 1] = function() nameDrop:SetValue(nameMode()) end
   check(p, "newFirst", "New items in their own section, first")
   check(p, "junkLast", "Junk always last")
   label(p, "Free slots")
@@ -2595,6 +3013,12 @@ function S:ShowBiBOptions(tab)
   }, cfg().empty, function(v) cfg().empty = v; re() end)
   emptyDrop:SetPoint("TOPLEFT", 136, y); y = y - 32
   ctl[#ctl + 1] = function() emptyDrop:SetValue(cfg().empty) end
+  label(p, "Free slots go in")
+  local freeBtn = UI:Button(p, "A section of their own", 200, 22, function(self) CS.freeMenu(self) end,
+    "Show your free slots at the end of another section instead of in one of their own (when your bags are grouped into sections).")
+  freeBtn:SetPoint("TOPLEFT", 136, y); y = y - 32
+  ctl[#ctl + 1] = function() local to = S.BiBFreeIn(); freeBtn:SetText(to and CAT_NAME[to] or "A section of their own") end
+  ctl[#ctl]()
   check(p, "reagentSplit", "Reagent bag in its own box with a border", "Keeps the reagent bag's slots apart from your other bags, inside a coloured border.")
   local sw4 = swatch(p, "Reagent box colour", function() return cfg().reagentColor end, function() re() end)
   sw4:SetPoint("TOPLEFT", 26, y); y = y - 24
@@ -2620,33 +3044,47 @@ function S:ShowBiBOptions(tab)
   local secNote = UI:Text(p, "|cff888888Top to bottom - the arrows move a section, Top / Bottom send it straight there.|r", "small")
   secNote:SetPoint("TOPLEFT", 0, y); y = y - 18
   local secRows = {}
-  local rowY = y
+  local LIST_H = 252                       -- 12 rows; your own sections make it scroll
+  local secScroll, secChild = UI:Scroll(p, OPT_W - 36, LIST_H)
+  secScroll:SetPoint("TOPLEFT", 0, y)
   local function drawOrder()
     local ord = S.BiBOrder()
     for i, id in ipairs(ord) do
       local row = secRows[i]
       if not row then
-        row = CreateFrame("Frame", nil, p); row:SetSize(OPT_W - 40, 20)
-        row:SetPoint("TOPLEFT", 0, rowY - (i - 1) * 21)
-        row.n = UI:Text(row, "", "small"); row.n:SetPoint("LEFT", 4, 0); row.n:SetWidth(170)
+        row = CreateFrame("Frame", nil, secChild); row:SetSize(410, 20)
+        row:SetPoint("TOPLEFT", 0, -(i - 1) * 21)
+        row.n = UI:Text(row, "", "small"); row.n:SetPoint("LEFT", 4, 0); row.n:SetWidth(172); row.n:SetWordWrap(false)
         local function mk(txt, x, fn, tip) local b = UI:Button(row, txt, txt:len() > 2 and 56 or 26, 18, fn, tip); b:SetPoint("LEFT", x, 0); return b end
         row.up = mk("^", 180, function() S.BiBMoveSection(row.id, -1) end, "Move up")
         row.down = mk("v", 210, function() S.BiBMoveSection(row.id, 1) end, "Move down")
         row.top = mk("Top", 244, function() S.BiBMoveSection(row.id, "top") end, "First in the window")
         row.bot = mk("Bottom", 304, function() S.BiBMoveSection(row.id, "bottom") end, "Last in the window")
+        row.more = UI:Button(row, "Edit", 44, 18, function(self)
+          if row.id == "empty" then CS.freeMenu(self) else CS.menu(self, CS.byId(row.id)) end
+        end); row.more:SetPoint("LEFT", 364, 0)
         secRows[i] = row
       end
       row.id = id
-      row.n:SetText(i .. ".  " .. (CAT_NAME[id] or id))
-      row.up:SetEnabled(i > 1); row.down:SetEnabled(i < #ord)
+      local x = CS.byId(id)
+      local joined = id == "empty" and S.BiBFreeIn() or nil
+      row.n:SetText(i .. ".  " .. (x and CS.label(x) or CAT_NAME[id] or id) .. (joined and (" |cff888888in " .. (CAT_NAME[joined] or joined) .. "|r") or ""))
+      row.up:SetEnabled(i > 1 and not joined); row.down:SetEnabled(i < #ord and not joined)
+      row.top:SetEnabled(not joined); row.bot:SetEnabled(not joined)
+      row.more:SetText(id == "empty" and "Join" or "Edit"); row.more:SetShown(x ~= nil or id == "empty")
       row:Show()
     end
+    for i = #ord + 1, #secRows do secRows[i]:Hide() end
+    secChild:SetHeight(#ord * 21)
   end
   drawOrder()
   ctl[#ctl + 1] = drawOrder
-  y = rowY - (#CATS + 1) * 21 - 6         -- every section + Free slots
+  y = y - LIST_H - 6
   local resetOrd = UI:Button(p, "Default order", 110, 20, function() cfg().order = nil; S.BiBOrderChanged() end)
-  resetOrd:SetPoint("TOPLEFT", 0, y); y = y - 26
+  resetOrd:SetPoint("TOPLEFT", 0, y)
+  local newSec = UI:Button(p, "New section...", 120, 20, function() CS.create() end,
+    "Make a section of your own and give it a name. Then drag items onto it, or let it fill by itself.")
+  newSec:SetPoint("LEFT", resetOrd, "RIGHT", 8, 0); y = y - 26
 
   -- Show --------------------------------------------------------------
   p, y = page(4), 0
@@ -2666,19 +3104,21 @@ function S:ShowBiBOptions(tab)
     { value = "bar", text = "On the active bar" }, { value = "title", text = "Small button in the title bar" },
     { value = "foot", text = "Home button at the bottom" }, { value = "tile", text = "Big tile above your items" },
     { value = "off", text = "None - a normal slot" },
-  }, S.BiBHearth.mode(), function(v) cfg().hearth = v; re() end)
+  }, S.BiBHearth.mode(), function(v) cfg().hearth = v; re(); S.BiBHearth.floatDraw() end)
   hearthDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
   ctl[#ctl + 1] = function() hearthDrop:SetValue(S.BiBHearth.mode()) end
   label(p, "Active bar timers")
   local timeDrop = UI:Dropdown(p, 270, {
     { value = "strip", text = "Buff time under the icon" }, { value = "one", text = "One number at a time" },
     { value = "wide", text = "Wide - both times beside the icon" },
-  }, S.BiBHearth.timers(), function(v) cfg().barTimers = v; re() end)
+  }, S.BiBHearth.timers(), function(v) cfg().barTimers = v; re(); S.BiBHearth.floatDraw() end)
   timeDrop:SetPoint("TOPLEFT", 136, y); y = y - 30
   ctl[#ctl + 1] = function() timeDrop:SetValue(S.BiBHearth.timers()) end
   local barBtn = UI:Button(p, "Set up the active bar...", 170, 22, function() S.BiBHearth.setup() end,
     "Choose what's on the bar at the top of your bags: potions, flasks, food, trinkets... with how many you have, their cooldown and their buff.")
   barBtn:SetPoint("TOPLEFT", 136, y); y = y - 28
+  check(p, "barFloat", "Show the active bar on the screen too", "It stays there with your bags closed, and works in a fight. Move it by the grip at its left end or in EllesmereUI's Unlock Mode, and drag its corner to resize it.",
+    function() S.BiBHearth.floatDraw() end)
 
   -- Behaviour ---------------------------------------------------------
   p, y = page(5), 0
@@ -2698,6 +3138,15 @@ function S:ShowBiBOptions(tab)
   check(p, "lock", "Lock the window in place")
   check(p, "bankWindow", "Use B.O.A.B.'s bank window at the banker", "The banker opens B.O.A.B.'s bank window (with your boxes, tabs and sorting) instead of the game's bank. Its \"Game's bank\" button brings the game's window back for one visit (to buy bag slots, say).", function() if S.BiBApplyBankTakeover then S.BiBApplyBankTakeover() end end)
   check(p, "bankMemory", "Remember my bank (see it from anywhere)", "Each time you open the bank B.O.A.B. keeps a copy, so the bank button / /ccenter bank shows it wherever you are - your other characters' banks too.")
+  local share
+  share = UI:Check(p, "Same set-up on all my characters", cfg().shareAll and true or false, function(v)
+    if not v then S.BiBSetShare(false) return end
+    share:SetChecked(false)                                -- (until you say yes)
+    UI:Confirm("Use this character's set-up on all your characters?\n\nYour sections, active bar, bank boxes and bank sorting, tracked items and currencies become the same everywhere. What your other characters have now stays saved and comes back when you turn this off.",
+      function() S.BiBSetShare(true); opts.refresh() end, "Share it")
+  end, "Your sections, active bar, bank boxes and bank sorting, tracked items and currencies are the same on every character. Off: each character has its own. (Look and sorting are always shared.)")
+  share:SetPoint("TOPLEFT", 0, y); y = y - 24
+  ctl[#ctl + 1] = function() share:SetChecked(cfg().shareAll and true or false) end
   y = y - 8
   local reset = UI:Button(p, "Reset look and sorting", 170, 22, function()
     UI:Confirm("Put every B.O.A.B. look and sorting option back to how it started?", function()
@@ -3046,6 +3495,7 @@ local function perChar(key)
     c.charBankMoved = true
     if not c.charBank[me] then c.charBank[me] = { view = c.bankView, boxes = c.bankBoxes, track = c.bankTrack } end
   end
+  key = S.BiBShareKey(key)
   local r = c.charBank[key]
   if type(r) ~= "table" then r = {}; c.charBank[key] = r end
   if type(r.view) ~= "table" then
@@ -3136,6 +3586,7 @@ local function boxOf(r, boxes)
     end
   end
 end
+S.BiBBoxOf = boxOf
 S.BiBBankBoxOf = function(r) local _, boxes = bcfg(); return boxOf(r, boxes) end
 
 local function newBox(name, firstItem)
@@ -3823,12 +4274,20 @@ function S:RefreshBiBBank()
   bankWin.scroll:SetPoint("TOPLEFT", c.pad + 3, -top); bankWin.scroll:SetPoint("BOTTOMRIGHT", -(c.pad + 3), FOOT + 4)
   local y, n, hn, bn = 0, 0, 0, 0
   local drawn = 0                        -- every slot drawn (saved copy AND live slots at the banker)
+  local names, grids = {}, 0
+  bankWin.names, bankWin.nameAlpha = names, bankWin.nameAlpha or {}
   local function drawGrid(secs, x0, showHeads)
+    grids = grids + 1
     for _, s in ipairs(secs) do
       if showHeads and c.headers ~= false and s.name and s.name ~= "" and #secs > 1 then
         hn = hn + 1
         local h = bankHeader(hn)
         h:ClearAllPoints(); h:SetPoint("TOPLEFT", x0, -y); h:SetText("|cff" .. hexOf(s.color or th.gold) .. s.name .. "|r"); h:Show()
+        if c.headerFade then
+          local id = grids .. ":" .. tostring(s.id)
+          h:SetAlpha(bankWin.nameAlpha[id] or 0)
+          names[#names + 1] = { fs = h, id = id, x = x0, y = y, w = fullW, h = HDR_H + math.ceil(#s.items / cols) * (size + sp) }
+        else h:SetAlpha(1) end
         y = y + HDR_H
       end
       for i, r in ipairs(s.items) do
@@ -3881,8 +4340,8 @@ function S:RefreshBiBBank()
   if active.box then
     drawGrid(groupItems(inBox[active.box], v, c), 0, true)
   else
-    drawGrid(groupItems(rest, v, c), 0, true)
-    -- free slots after the rest: every one (like the game's bank), one per kind of bag
+    local main, tail = groupItems(rest, v, c), nil
+    -- free slots after the rest (or in the section they join): every one (like the game's bank), one per kind of bag
     -- with a count, or none (at the banker they're real slots you can drop things into)
     if v.free ~= "none" and empties and #empties > 0 then
       local free = {}
@@ -3897,8 +4356,13 @@ function S:RefreshBiBBank()
           f.freeCount = f.freeCount + 1
         end
       end
-      drawGrid({ { name = "", items = free } }, 0, false)
+      local to, joined = v.group == "sections" and S.BiBFreeIn() or nil, nil
+      if to then for _, s in ipairs(main) do if s.id == to then joined = s end end end
+      if joined then for _, e in ipairs(free) do joined.items[#joined.items + 1] = e end
+      else tail = free end
     end
+    drawGrid(main, 0, true)
+    if tail then drawGrid({ { name = "", items = tail } }, 0, false) end
     -- boxes shown inside the bank: one bordered box each, after the rest
     local inset = 6
     for _, bx in ipairs(boxes) do
@@ -4122,6 +4586,239 @@ local function bankSortMenu(anchor)
   UI:Menu(anchor, items)
 end
 
+---------------------------------------------------------------------------
+-- Your own sections in the bags (rev 35, user 2026-12-24 "Allow Custom section creation")
+---------------------------------------------------------------------------
+do
+  local MAX = 20
+  local function trim(t) return (tostring(t or ""):gsub("|", ""):gsub("^%s+", ""):gsub("%s+$", ""):sub(1, 40)) end
+  function CS.label(x) return "|cff" .. hexOf(x.color) .. x.name .. "|r" end
+  local function changed() S.BiBOrderChanged() end
+
+  function CS.new(name)
+    local c, key = cfg(), S.BiBShareKey(S.BiBCharKey and S.BiBCharKey())
+    name = trim(name)
+    if name == "" or not key then return end
+    c.bagSections = type(c.bagSections) == "table" and c.bagSections or {}
+    local l = type(c.bagSections[key]) == "table" and c.bagSections[key] or {}
+    c.bagSections[key] = l
+    if #l >= MAX then S:Print("That's " .. MAX .. " sections already - delete one first.") return end
+    c.bagSectionNext = (tonumber(c.bagSectionNext) or 0) + 1
+    local n = c.bagSectionNext
+    local x = { id = "s" .. n, name = name, color = { unpack(BOX_COLORS[(n - 1) % #BOX_COLORS + 1][2]) }, rule = "", items = {}, out = {} }
+    l[#l + 1] = x
+    CAT_NAME[x.id] = name
+    if not c.group or c.split then c.group, c.split = true, false end       -- (they only show in sections)
+    return x
+  end
+  -- which of your sections an item goes in by hand (nil: none)
+  function CS.put(id, x)
+    id = tonumber(id)
+    if not id then return end
+    for _, s in ipairs(CS.list()) do s.items[id] = nil end
+    if x then x.items[id] = true; x.out[id] = nil end
+    changed()
+  end
+  local function record(id) for _, r in ipairs((S.BiBScan(true))) do if r.id == id then return r end end end
+  function CS.takeOut(id)
+    local r = record(id) or { id = id }
+    for _ = 1, #CS.list() do                 -- (more than one can fill itself with it)
+      local x = CS.of(r)
+      if not x then break end
+      x.items[id] = nil; x.out[id] = true
+    end
+    changed()
+  end
+  function CS.delete(x)
+    for i, s in ipairs(CS.list()) do if s == x then table.remove(CS.list(), i) break end end
+    CAT_NAME[x.id] = nil
+    if cfg().emptyWith == x.id then cfg().emptyWith = "empty" end
+    changed()
+  end
+  -- ask for a name; id = an item to start it with
+  function CS.create(id)
+    later(function() UI:Prompt("Name your new section:", "", function(t)
+      local x = CS.new(t)
+      if not x then return end
+      if id then CS.put(id, x) else changed() end
+    end) end)
+  end
+
+  -- an item: which section it goes in
+  function CS.itemMenu(anchor, id)
+    local r = record(id) or { id = id }
+    local at = CS.of(r)
+    local items = { { text = r.name or "Item", title = true } }
+    for _, x in ipairs(CS.list()) do
+      items[#items + 1] = { text = CS.label(x), checked = x == at, func = function() CS.put(id, x) end }
+    end
+    items[#items + 1] = { text = "New section with this item...", func = function() CS.create(id) end }
+    if at then items[#items + 1] = { text = "Take it out of " .. CS.label(at), func = function() CS.takeOut(id) end } end
+    UI:Menu(anchor, items)
+  end
+  function CS.manage(anchor)
+    local items = { { text = "My sections", title = true } }
+    items[#items + 1] = { text = "New section...", func = function() CS.create() end }
+    for _, x in ipairs(CS.list()) do items[#items + 1] = { text = CS.label(x), func = function() later(function() CS.menu(anchor, x) end) end } end
+    UI:Menu(anchor, items)
+  end
+  local function colours(anchor, x)
+    local items = { { text = "Colour of " .. CS.label(x), title = true } }
+    for _, pc in ipairs(BOX_COLORS) do
+      items[#items + 1] = { text = "|cff" .. hexOf(pc[2]) .. pc[1] .. "|r", func = function() x.color = { unpack(pc[2]) }; changed() end }
+    end
+    if S.UI and S.UI.PickColor then
+      items[#items + 1] = { text = "Pick any colour...", func = function() later(function() S.UI.PickColor(x.color, changed) end) end }
+    end
+    UI:Menu(anchor, items)
+  end
+  function CS.menu(anchor, x)
+    if not x then return end
+    local n = 0; for _ in pairs(x.items) do n = n + 1 end
+    local items = { { text = CS.label(x), title = true }, { text = "Fill it by itself with", title = true } }
+    for _, rule in ipairs(RULES) do
+      items[#items + 1] = { text = rule.text .. ((rule.value == "name" and x.rule == "name" and x.text) and (" |cff888888\"" .. x.text .. "\"|r") or ""),
+        checked = (x.rule or "") == rule.value, tip = rule.tip, func = function()
+          if rule.value == "name" then
+            later(function() UI:Prompt("Put items whose name contains:", x.text or "", function(t)
+              t = trim(t)
+              if t ~= "" then x.rule, x.text = "name", t; changed() end
+            end) end)
+          else x.rule = rule.value; changed() end
+        end }
+    end
+    items[#items + 1] = { text = "Section", title = true }
+    items[#items + 1] = { text = "Rename...", func = function()
+      later(function() UI:Prompt("New name for the section:", x.name, function(t)
+        t = trim(t)
+        if t ~= "" then x.name = t; CAT_NAME[x.id] = t; changed() end
+      end) end)
+    end }
+    items[#items + 1] = { text = "Colour...", func = function() later(function() colours(anchor, x) end) end }
+    items[#items + 1] = { text = "Border around it", checked = x.border, keep = true, tip = "A box in its colour across the whole window, like your class items.",
+      func = function() x.border = not x.border or nil; changed() end }
+    items[#items + 1] = { text = "Empty it (" .. n .. " item" .. (n == 1 and "" or "s") .. " you put in)", disabled = n == 0,
+      func = function() wipe(x.items); wipe(x.out); changed() end }
+    items[#items + 1] = { text = "Delete this section...", func = function()
+      later(function() UI:Confirm("Delete the section " .. CS.label(x) .. "?\nIts items go back to their usual sections.", function() CS.delete(x) end, "Delete") end)
+    end }
+    UI:Menu(anchor, items)
+  end
+  function CS.freeMenu(anchor)
+    local at = S.BiBFreeIn()
+    local function pick(id) return function() cfg().emptyWith = id; changed() end end
+    local items = { { text = "Free slots go in", title = true }, { text = "A section of their own", checked = at == nil, func = pick("empty") } }
+    for _, id in ipairs(S.BiBOrder()) do
+      if id ~= "empty" then
+        local x = CS.byId(id)
+        items[#items + 1] = { text = x and CS.label(x) or CAT_NAME[id], checked = at == id, func = pick(id) }
+      end
+    end
+    UI:Menu(anchor, items)
+  end
+
+  -- in the bag window: borders, the tile of an empty section, and places to drop an item -----
+  local frames, holes, zones, spots, nf, nh = {}, {}, {}, {}, 0, 0
+  CS.zoneFrames = zones
+  local function content() return S.BiBBuild().content end
+  function CS.clear()
+    for _, l in ipairs({ frames, holes, zones }) do for _, f in ipairs(l) do f:Hide() end end
+    wipe(spots); nf, nh = 0, 0
+  end
+  function CS.frame(edges)
+    nf = nf + 1
+    local f = frames[nf]
+    if not f then
+      f = CreateFrame("Frame", nil, content()); frames[nf] = f
+      edges(f)
+      f.fill = f:CreateTexture(nil, "BACKGROUND", nil, -8); f.fill:SetAllPoints()
+    end
+    return f
+  end
+  -- the item on the cursor, when it comes from your bags (one from the bank has to land in a real slot)
+  local function held()
+    if not GetCursorInfo then return end
+    local kind, id = GetCursorInfo()
+    if kind ~= "item" or not id then return end
+    for _, r in ipairs((S.BiBScan(true))) do if r.id == id and r.locked then return r end end
+  end
+  local function drop(x)
+    local r = held()
+    if not r then return end
+    if ClearCursor then ClearCursor() end
+    CS.put(r.id, x)
+  end
+  function CS.hole(x, x0, y0, size)
+    if not x then return end
+    nh = nh + 1
+    local b = holes[nh]
+    if not b then
+      b = CreateFrame("Button", nil, content()); holes[nh] = b
+      b.bg = b:CreateTexture(nil, "BACKGROUND"); b.bg:SetAllPoints()
+      b.plus = UI:Text(b, "+", "large", "CENTER"); b.plus:SetPoint("CENTER")
+      b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(CS.label(self.sec))
+        GameTooltip:AddLine("Nothing in it yet. Drag an item from your bags here, or click to choose what goes in it.", 1, 1, 1, true)
+        GameTooltip:Show()
+      end)
+      b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      b:SetScript("OnClick", function(self) CS.menu(self, self.sec) end)
+    end
+    b.sec = x
+    b:SetSize(size, size); b:ClearAllPoints(); b:SetPoint("TOPLEFT", content(), "TOPLEFT", x0, -y0)
+    b.bg:SetColorTexture(x.color[1], x.color[2], x.color[3], 0.15); b.plus:SetTextColor(x.color[1], x.color[2], x.color[3])
+    b:Show()
+  end
+  function CS.zone(x, x0, y0, w, h) spots[#spots + 1] = { x, x0, y0, w, h } end
+  function CS.cursor()
+    for _, f in ipairs(zones) do f:Hide() end
+    if #spots == 0 then return end
+    local r = held()
+    if not r then return end
+    local at = CS.of(r)
+    for i, s in ipairs(spots) do
+      local x = s[1]
+      if x ~= at then                        -- (its own section stays free, to stack or swap items in it)
+        local f = zones[i]
+        if not f then
+          f = CreateFrame("Button", nil, content()); zones[i] = f
+          f.fill = f:CreateTexture(nil, "BACKGROUND"); f.fill:SetAllPoints()
+          f.text = UI:Text(f, "", "small", "CENTER"); f.text:SetPoint("LEFT", 2, 0); f.text:SetPoint("RIGHT", -2, 0); f.text:SetWordWrap(false)
+          f:RegisterForClicks("LeftButtonUp")
+          f.drop = function(self) drop(self.sec) end
+          f:SetScript("OnReceiveDrag", f.drop); f:SetScript("OnClick", f.drop)
+        end
+        f.sec = x
+        f:SetFrameLevel(content():GetFrameLevel() + 30)
+        f:ClearAllPoints(); f:SetPoint("TOPLEFT", content(), "TOPLEFT", s[2], -s[3]); f:SetSize(s[4], s[5])
+        f.fill:SetColorTexture(x.color[1] * 0.4, x.color[2] * 0.4, x.color[3] * 0.4, 0.9)
+        f.text:SetText(x.name)
+        f:Show()
+      end
+    end
+  end
+  S:On("CURSOR_CHANGED", function() CS.cursor() end)
+  S:On("ITEM_LOCK_CHANGED", function() CS.cursor() end)      -- (the slot can be marked as held a moment later)
+
+  -- the item menu's line (ItemRightClickMenu)
+  S.ItemMenuExtras = S.ItemMenuExtras or {}
+  table.insert(S.ItemMenuExtras, function(add, id)
+    id = tonumber(id)
+    if not (id and S.BiBIsOn and S:BiBIsOn()) then return end
+    add({ text = "Put in a B.O.A.B. section...", tip = "Your own sections in the bag window.", func = function() later(function() CS.itemMenu(nil, id) end) end })
+  end)
+
+  -- a bank window shows the sections of the character it belongs to
+  local refresh = S.RefreshBiBBank
+  function S:RefreshBiBBank(...)
+    CS.view = S.BiBBankOwner()
+    local ok, err = pcall(refresh, self, ...)
+    CS.view = nil
+    if not ok then error(err, 0) end
+  end
+end
+
 -- guild view: only guild banks (the one you're looking at, your own guild, every guild
 -- bank remembered from a vault visit)
 local function guildMenu(self)
@@ -4333,6 +5030,7 @@ local function buildBank()
   -- watch the cursor: an item picked up lights up the boxes and tabs
   local acc = 0
   bankWin:HookScript("OnUpdate", function(_, el)
+    if bankWin.names and bankWin.names[1] then S.BiBFadeNames(bankWin.child, bankWin.scroll, bankWin.names, bankWin.nameAlpha, el) end
     acc = acc + el
     if acc < 0.08 then return end
     acc = 0
