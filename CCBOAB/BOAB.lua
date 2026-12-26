@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 46) end
+if S.ModuleRev then S:ModuleRev("BiB", 47) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -875,12 +875,11 @@ local function key(r, mode)
   if v == nil then v = primary(r, mode); k[mode] = v end
   return v
 end
--- Sorting off (rev 38, any layout since rev 44; called Self Sorting until rev 46): the same settings, but items stay in the order of their
--- slots. Without sections every slot is where it is in the bags, free ones too (or hidden): `spots`.
+-- Sorting off (rev 47, user 2026-12-26: "Sorting off is not actually turning sorting off, my users can't move items
+-- around freely"): no sections and no order, every slot of your bags where it is, free ones too, so an item goes
+-- wherever you drag it. One box per bag stays a choice. Your own settings are kept for when sorting is on again.
 function S.BiBPlain(c)
-  local g = c.group and not c.split
-  return setmetatable({ plain = true, spots = not g, group = g and true or false, sort = "bag", desc = false, junkLast = false,
-    empty = g and c.empty or (c.empty == "none" and "none" or "all") }, { __index = c })
+  return setmetatable({ plain = true, spots = true, group = false, sort = "bag", desc = false, junkLast = false, empty = "all" }, { __index = c })
 end
 local function less(a, b, c)
   if c.plain then
@@ -1889,7 +1888,7 @@ do
     end
     local out = {}
     local c = cfg()
-    local keep = c.noSort and (c.split or not c.group) and c.empty ~= "none"      -- (sorting off, no sections: a dim picture stays in its place)
+    local keep = c.noSort      -- (sorting off: a dim picture stays in its place)
     for _, r in ipairs(list) do
       if not gone[r] then out[#out + 1] = r
       elseif keep or CS.boxHas(r) then out[#out + 1] = { bag = r.bag, slot = r.slot, family = r.family, cat = r.cat, icon = r.icon, name = r.name, onBar = true } end
@@ -1913,7 +1912,18 @@ do
         GameTooltip:Show()
       end)
       f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      -- it's a slot like the others: drop something in it, or drag the item out
+      local function holding() return CursorHasItem and CursorHasItem() end
+      local function drop(self)
+        if self.dropped == GetTime() then return end           -- (one drop can come in twice)
+        self.dropped = GetTime(); pickup(self.bag, self.slot)
+      end
+      f:RegisterForDrag("LeftButton")
+      f:SetScript("OnReceiveDrag", drop)
+      f:SetScript("OnMouseUp", function(self) if holding() then drop(self) end end)
+      f:SetScript("OnDragStart", function(self) if not holding() then pickup(self.bag, self.slot) end end)
     end
+    f.bag, f.slot = r.bag, r.slot
     f.what, f.at = r.name, r.bag .. ":" .. r.slot
     local fl = TH().field
     f.bg:SetColorTexture(fl[1], fl[2], fl[3], 0.5); f.icon:SetTexture(r.icon)
@@ -3095,7 +3105,7 @@ function S.BiBSortButton(w, off, flip)
   local b = w.quickSort
   if on and not b then
     b = UI:Button(w, "Sort", 96, 20, function() if w.quickFlip then w.quickFlip() end end,
-      "Turn sorting on or off. Off: your items stay in the order of your bags. Nothing is moved in your bags or bank.")
+      "Turn sorting on or off. Off: every slot shows where it is and items go wherever you drag them. Nothing is moved in your bags or bank.")
     b:SetPoint("TOPRIGHT", -10, -(HEAD + 6))
     w.quickSort = b
   end
@@ -3561,13 +3571,20 @@ do
   end
 
   -- layout: sections / one box per bag / one grid
-  function D.layout() local c = cfg(); return c.split and "bag" or c.group and "sections" or "none" end
-  function D.setLayout(v) local c = cfg(); c.split, c.group, c.groupWas = v == "bag", v == "sections", nil; S.BiBOrderChanged() end
+  -- (sections need sorting: with it off they are one grid, and picking them turns it on)
+  function D.layout() local c = cfg(); return c.split and "bag" or c.group and not c.noSort and "sections" or "none" end
+  function D.setLayout(v)
+    if v == D.layout() then S.BiBOrderChanged() return end      -- (what's saved for when sorting is on stays)
+    local c = cfg()
+    if v == "sections" then c.noSort = false end
+    c.split, c.group, c.groupWas = v == "bag", v == "sections", nil
+    S.BiBOrderChanged()
+  end
   D.LAYOUTS = { { value = "sections", text = "Sections", w = 76, tip = "Equipment, consumables, trade goods, junk... each in its own section." },
     { value = "bag", text = "One box per bag", w = 116, tip = "Each of your bags in a box of its own." },
     { value = "none", text = "One grid", w = 72, tip = "Everything together." } }
   D.FREE = { { value = "one", text = "One slot with a count" }, { value = "all", text = "Show every free slot" }, { value = "none", text = "Hide them" } }
-  D.SORT_TIP = "On: B.O.A.B. sorts what you see. Off: your items stay in the order of your bags, in any layout. It never moves your items either way."
+  D.SORT_TIP = "On: B.O.A.B. sorts what you see. Off: no sections and no order. Every slot shows where it is, free ones too, and items go wherever you drag them. B.O.A.B. never moves your items either way."
 
   -- the pages ----------------------------------------------------------------------------------------
   local make = {}
@@ -3640,6 +3657,8 @@ do
   end
   function make.Layout(p)
     choice(p, "Layout", D.LAYOUTS, D.layout, D.setLayout)
+    note(p, "Sorting is off: every slot shows where it is, so drag your items wherever you like. Your sections come back when you turn it on.", 32, function() local c = cfg(); return c.noSort and not c.split and (c.group or c.groupWas) end)
+    note(p, "Sorting is off: every slot shows where it is, so drag your items wherever you like.", 32, function() local c = cfg(); return c.noSort and not (not c.split and (c.group or c.groupWas)) end)
     note(p, "Your bank uses these sections:", 18, function() return D.layout() ~= "sections" and bankGroup() == "sections" end)
     sectionList(p)
     buttons(p, { { "New section...", 120, function() CS.create() end, "Make a section of your own and give it a name. Then drag items onto it, or let it fill by itself." },
@@ -3647,7 +3666,7 @@ do
     select(p, "Section names", { { value = "show", text = "Always show them" }, { value = "hover", text = "Fade in on mouse-over" }, { value = "hide", text = "Hide them" } },
       function() return cfg().headers == false and "hide" or cfg().headerFade and "hover" or "show" end,
       function(v) cfg().headers, cfg().headerFade = v ~= "hide", v == "hover"; both() end, named)
-    select(p, "Free slots", D.FREE, val("empty"), put("empty"))
+    select(p, "Free slots", D.FREE, function() return cfg().noSort and "all" or cfg().empty end, put("empty"), nil, val("noSort"))
     tick(p, "Small sections side by side", val("flow"), put("flow"), "Packs little sections next to each other instead of one per row.", function() return D.layout() ~= "none" end)
     tick(p, "Reagent bag in its own box", val("reagentSplit"), put("reagentSplit"), "Keeps the reagent bag's slots apart from your other bags, inside a coloured border.")
     swatch(p, "Colour of the reagent box", val("reagentColor"), bags, val("reagentSplit"))
@@ -3851,7 +3870,13 @@ do
   local function view() return (S.BiBBankView()) end
   local function guild() return S.BiBBankIsGuildView() end
   local function how(k) return function() return S.BiBBankHow(view())[k] end end
-  local function mine(k) return function(v) local b = view(); S.BiBBankOwn(b, k); b[k] = v; bank() end end
+  local function mine(k) return function(v)
+    local b = view()
+    if k == "group" and v == S.BiBBankHow(b).group then bank() return end
+    S.BiBBankOwn(b, k)
+    if k == "group" and v == "sections" then b.noSort = false end      -- (they need sorting)
+    b[k] = v; bank()
+  end end
   function make.Bank(p)
     tick(p, "Layout and sorting like my bags", function() return view().like end, function(v)
       local b = view()
@@ -3861,7 +3886,7 @@ do
     local function its() return not view().like end
     select(p, "Layout", { { value = "sections", text = "Sections" }, { value = "bag", text = "One box per bank bag" }, { value = "none", text = "One grid" } }, how("group"), mine("group"), its)
     tick(p, "Reverse the order", how("desc"), mine("desc"), nil, its, function() return view().noSort end)
-    select(p, "Free slots", D.FREE, function() return view().free or "one" end, function(v) view().free = v; bank() end)
+    select(p, "Free slots", D.FREE, function() return view().noSort and "all" or view().free or "one" end, function(v) view().free = v; bank() end, nil, function() return view().noSort end)
     tick(p, "Bank bags along the top", function() return cfg().bankBagRow ~= false end, put("bankBagRow", bank), "The bags in your bank, at a banker: add, swap or take them out, and buy the next slot.", function() return not guild() end)
     buttons(p, { { "Boxes...", 90, function(self) S.BiBBoxesMenu(self) end, "Your own boxes for sets, mats, collectables..." },
       { "Open my bank", 120, function() S:ShowBiBBank() end, "See your bank here, as it was at your last visit, while you change it." } })
@@ -4532,7 +4557,11 @@ local function bcfg()
 end
 S.BiBBankView = bcfg
 -- "like my bags" (rev 44): the layout, the order and its direction are the bags'. Sorting on or off is always the bank's own
-function S.BiBBankHow(v)
+function S.BiBBankHow(v, saved)
+  if v.noSort and not saved then             -- sorting off: no sections, as in the bags (saved: what comes back when it's on)
+    local h = S.BiBBankHow(v, true)
+    return h.group == "sections" and setmetatable({ group = "none", sort = h.sort, desc = h.desc }, { __index = v }) or h
+  end
   if not v.like then return v end
   local c = cfg()
   return setmetatable({ sort = c.sort, desc = c.desc, group = (c.split and "bag") or (c.group and "sections") or "none" }, { __index = v })
@@ -4540,7 +4569,7 @@ end
 function S.BiBBankOwn(v, k)                 -- its own from here on, starting with what it shows now (k: what's being picked)
   if k == "group" then v.groupWas = nil end
   if not v.like then return end
-  local h = S.BiBBankHow(v)
+  local h = S.BiBBankHow(v, true)
   v.sort, v.desc, v.group, v.like, v.groupWas = h.sort, h.desc, h.group, nil, nil
 end
 function S.BiBBankName()                    -- nil: your own
@@ -4713,9 +4742,10 @@ local function updateDrag(force)
   if key == lastDragKey and not force then return end
   lastDragKey = key
   local th = TH()
+  local own1 = boxOfId(id)
   for _, f in ipairs(bankBoxFrames) do
     if f.catch then
-      if id and f:IsShown() and f.box then
+      if id and f:IsShown() and f.box and f.box ~= own1 then      -- (its own box stays free, to move it in there)
         local col = f.box.color
         f.catch.fill:SetColorTexture(col[1], col[2], col[3], 0.22)
         f.catch.text:SetText("Drop to put it in " .. boxLabel(f.box))
@@ -5518,8 +5548,8 @@ function S:RefreshBiBBank()
   else
     -- sorting off, without sections: free slots stay between the items, where they are
     local spots = rest
-    local spot = v.noSort and how.group ~= "sections"
-    if spot and v.free ~= "none" and empties then
+    local spot = v.noSort
+    if spot and empties then
       spots = {}
       for _, r in ipairs(rest) do spots[#spots + 1] = r end
       for _, e in ipairs(empties) do e.freeCount = nil; spots[#spots + 1] = e end
@@ -5753,8 +5783,8 @@ local function bankSortMenu(anchor)
   local h = S.BiBBankHow(v)
   local off = v.noSort and true or false
   local function redo() S:RefreshBiBBank(); S.BiBOptionsRefresh() end
-  local function own1(k, x) return function() S.BiBBankOwn(v, k); v[k] = x; redo() end end
-  local items = { { text = "Sorting", checked = not off, tip = "On: B.O.A.B. sorts what you see. Off: items stay in the slot they have in the bank, in any layout. Your boxes and tabs stay either way, and your bags have their own switch.",
+  local function own1(k, x) return function() if k == "group" and x == h.group then redo() return end; S.BiBBankOwn(v, k); if x == "sections" then v.noSort = false end; v[k] = x; redo() end end
+  local items = { { text = "Sorting", checked = not off, tip = "On: B.O.A.B. sorts what you see. Off: no sections and no order, every slot shows where it is and items go wherever you drag them. Your boxes and tabs stay either way, and your bags have their own switch.",
     func = function() v.noSort = not off; redo() end }, S.BiBSortButtonRow() }
   if not isGuildView() then
     items[#items + 1] = { text = "Layout and sorting like my bags", checked = v.like, tip = "The bank follows what you pick for your bags.", func = function()
@@ -5773,7 +5803,7 @@ local function bankSortMenu(anchor)
   for _, f in ipairs({ { "all", "Show every free slot", "Like the game's bank: each empty slot on its own." },
                        { "one", "One per kind of bag, with a count", "Saves room: one empty slot shows how many are free." },
                        { "none", "Hide them", "At the banker you can still drop items on your bags or tabs." } }) do
-    items[#items + 1] = { text = f[2], tip = f[3], checked = (v.free or "one") == f[1], func = function() v.free = f[1]; redo() end }
+    items[#items + 1] = { text = f[2], tip = f[3], checked = (off and "all" or v.free or "one") == f[1], disabled = off, func = function() v.free = f[1]; redo() end }
   end
   items[#items + 1] = { text = "Boxes...", tip = "Your own boxes for sets, mats, collectables...", func = function() later(function() boxesMenu(anchor) end) end }
   if cfg().bankSize then
@@ -5805,7 +5835,7 @@ do
     local x = { id = "s" .. n, name = name, color = { unpack(BOX_COLORS[(n - 1) % #BOX_COLORS + 1][2]) }, rule = "", items = {}, out = {} }
     l[#l + 1] = x
     CAT_NAME[x.id] = name
-    if not keep and (not c.group or c.split) then c.group, c.split, c.groupWas = true, false, nil end       -- (they only show in sections)
+    if not keep and not c.noSort and (not c.group or c.split) then c.group, c.split, c.groupWas = true, false, nil end       -- (they only show in sections)
     return x
   end
   -- which of your sections an item goes in by hand (nil: none)
@@ -5838,6 +5868,7 @@ do
       local x = CS.new(t, not id and S.BiBBankHow((S.BiBBankView())).group == "sections")      -- (made from the list for the bank)
       if not x then return end
       if id then CS.put(id, x) else changed() end
+      if cfg().noSort then S:Print("Your sections show when Sorting is on and the layout is Sections.") end
     end) end)
   end
 
@@ -6075,7 +6106,7 @@ do
     local fam, l = r.family or 0, CS.list()
     local k = key(r.bag, fam)
     for _, x in ipairs(l) do if x.bag == k then return x end end
-    if not r.empty then
+    if not r.empty and not cfg().noSort then                    -- (sorting off: everything stays in its own slot)
       for _, x in ipairs(l) do
         if x.bag and x.all and CS.stat[x.id] and belongs(r, famKey(x.bag)) then return x, true end
       end
