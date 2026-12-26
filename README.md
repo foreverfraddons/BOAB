@@ -1,5 +1,7 @@
 # B.O.A.B. - Bag of All Bags
 
+> **All rights reserved.** You may install B.O.A.B. (Bag of All Bags) and use it for your own play. Copying, changing or reusing its code, designs, artwork or texts, or uploading it anywhere else, is not allowed without written permission. See [LICENSE](LICENSE).
+
 A bag addon for **World of Warcraft: Forever**. All your bags in one window - sorted, grouped and searchable - plus your bank, your other characters' bags and banks, and your guild bank, from anywhere.
 
 Works **on its own** or **inside [Command Center](https://github.com/foreverfraddons/CommandCenter)** (it shows up there as a tool, with its own tile, dock icon and settings).

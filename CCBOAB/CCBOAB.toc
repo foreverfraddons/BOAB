@@ -3,6 +3,7 @@
 ## Notes: All your bags in one window - sorted, grouped and searchable - plus your bank, your other characters' bags and banks and your guild bank from anywhere. Runs on its own or inside Command Center.
 ## Author: Fatedfr
 ## Version: 1.0.0
+## X-License: All Rights Reserved
 ## SavedVariables: CCBOABDB
 ## OptionalDeps: CommandCenter
 ## IconTexture: Interface\AddOns\CCBOAB\icon.tga
