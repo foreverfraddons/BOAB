@@ -190,9 +190,19 @@ local TEACH = { [1] = 165, [2] = 197, [3] = 202, [4] = 164, [5] = 185, [6] = 171
 
 local cache = {}
 local function forget() wipe(cache); L.qmap = nil end
-function L.stale() forget(); if L.findBad then L.findBad() end; if L.redraw then L.redraw() end end
+function L.stale()
+  forget()
+  if not S.db then return end
+  for _, e in pairs(L.loot or {}) do if e.kind == "item" and e.r and not e.gone and not e.bin and L.c().lf then e.want, e.why = L.wanted(e.r) end end
+  if L.findBad then L.findBad() end
+  if L.redraw then L.redraw() end
+end
 local soon
 local function staleSoon()
+  if not S.db then return end
+  local c, on = L.c(), false
+  for _, x in ipairs(L.PARTS) do if c[x[1]] then on = true end end
+  if not on then return end
   forget()                                                -- (what's looked up from now on is right at once; only the drawing waits)
   if soon then return end
   soon = true
@@ -360,7 +370,7 @@ local function allUses(r)
     if mineP[teach] and not K.cant(r) then put("prof", "You can learn it (" .. lineName(teach) .. ")")
     elseif theirs[teach] and not mineP[teach] then put("alt", theirs[teach] .. " may learn it (" .. lineName(teach) .. ")") end
   end
-  if K.typeOf(r) == "tools" then put("prof", "A profession's tool") end
+  if K.isTool(r) then put("prof", "A profession's tool") end
   -- AltOrders: what this character has to make or send, and what it needs for that
   local A = rawget(_G, "AltOrders")
   local db = type(A) == "table" and type(A.db) == "table" and A.db
@@ -464,6 +474,9 @@ function L.safe(r)
   if (r.quality or 1) >= 4 then return "Too good to delete" end
   if r.classID == 1 or r.classID == 11 then return "A bag" end
   if r.classID == 13 then return "A key" end
+  if r.classID == 6 then return "Ammo" end
+  if K.inSet(id) then return "In one of your equipment sets" end
+  if K.isTool(r) then return "A profession's tool" end
   if S.BiBIsTracked and S.BiBIsTracked(id) then return "You keep count of it" end
   for _, u in ipairs(uses) do
     if not (u[1] == "prof" and not c.dsProf or u[1] == "alt" and not c.dsAlt or u[1] == "cls" and not c.dsClass) then return u[2] end
@@ -561,7 +574,6 @@ function L.delete(r, how)
   if type(unmute) == "function" then C_Timer.After(1.5, unmute) end
   local gone = not GetCursorInfo()
   local log = L.log(how)
-  log.build = select(4, GetBuildInfo and GetBuildInfo() or nil)
   if not gone then
     log.no, log.why = log.no + 1, blocked and "blocked" or "still on the mouse"
     if how == "button" then                            -- (good things: the game asks itself. It stays on the mouse for that)
@@ -578,6 +590,7 @@ function L.delete(r, how)
   end
   log.ok = log.ok + 1
   for i = #L.bad, 1, -1 do local x = L.bad[i]; if x.bag == r.bag and x.slot == r.slot then table.remove(L.bad, i) end end
+  if p and r.guid then p.ids[r.guid] = nil; p.own[r.guid] = true end      -- (it can still be seen until the server answers: not counted any more)
   if p then p.n = n - (r.count or 1); if p.n <= 0 then L.pend[r.id] = nil end end
   -- (a second later it must really be gone)
   C_Timer.After(1.2, function()
@@ -589,54 +602,74 @@ function L.delete(r, how)
   return true
 end
 
--- "Delete unwanted": what the filter took off bodies and doesn't want. L.pend[item] = { n = how many of them came in, had =
--- { ["bag:slot"] = count }: the stacks of it you had before }. Only a new stack of nothing but those goes: what you had, what
--- it was put together with, and anything that came another way (bought, mailed, a quest) stays. This session's only
+-- "Delete unwanted": what the filter took off bodies and doesn't want. Every stack in the game has a name of its own (its
+-- GUID), so what you had can't be mixed up with what came. L.pend[item] = { own = { [guid] = true }: the ones you had, in your
+-- bags or worn; ids = { [guid] = how many }: the ones that came off a body; n = how many came in all; at = when the last one
+-- did }. Only those in `ids` go. Something added to one, bought, mailed or got from a quest: that stack stays. This session's only
 L.pend, L.bad = {}, {}
+local function guid(bag, slot)
+  local ok, g = pcall(function()
+    local at = slot and ItemLocation:CreateFromBagAndSlot(bag, slot) or ItemLocation:CreateFromEquipmentSlot(bag)
+    return C_Item.DoesItemExist(at) and C_Item.GetItemGUID(at) or nil
+  end)
+  g = ok and clean(g) or nil
+  return type(g) == "string" and g or nil
+end
 local function stacks(id)
   local l = {}
   for _, bag in ipairs(S.BiBBags()) do for slot = 1, K.numSlots(bag) do
     local r = K.slotInfo(bag, slot)
-    if r and r.id == id then r.bag, r.slot, r.count = bag, slot, r.count or 1; l[#l + 1] = r end
+    if r and r.id == id then r.bag, r.slot, r.count, r.guid = bag, slot, r.count or 1, guid(bag, slot); l[#l + 1] = r end
   end end
   return l
 end
--- e is about to be taken although nobody wants it
+-- e is about to be taken although nobody wants it: everything of it you have right now is yours
 local function note(e)
   local id = e.r.id
-  if not L.pend[id] then
-    local had = {}
-    for _, r in ipairs(stacks(id)) do had[r.bag .. ":" .. r.slot] = r.count end
-    L.pend[id] = { n = 0, had = had }
-  end
+  local p = L.pend[id] or { n = 0, ids = {} }
+  L.pend[id] = p
+  p.own = {}
+  for _, r in ipairs(stacks(id)) do if r.guid and not p.ids[r.guid] then p.own[r.guid] = true end end
+  for i = 1, 19 do local g = guid(i); if g then p.own[g] = true; p.ids[g] = nil end end
   e.bin = true
 end
 -- it really left the body
-local function came(e) local p = e.bin and L.pend[e.r.id]; e.bin = nil; if p then p.n, p.at = p.n + e.count, GetTime(); C_Timer.After(2.1, function() L.findBad(); if L.drawBin then L.drawBin() end end) end end
+local function came(e)
+  local p = e.bin and L.pend[e.r.id]
+  e.bin = nil
+  if not p then return end
+  p.n, p.at = p.n + e.count, GetTime()
+  C_Timer.After(2.1, function() L.findBad(); if L.drawBin then L.drawBin() end end)
+end
 local function onWay(id) for _, e in pairs(L.loot) do if e.bin and e.r and e.r.id == id then return true end end end
 function L.findBad()
   wipe(L.bad)
   local c = L.c()
   if not c.lf or c.lfDo ~= "delete" then wipe(L.pend) return end
   for id, p in pairs(L.pend) do
-    local new, sum, merged, moved, seen = {}, 0, 0, false, {}
-    for _, r in ipairs(stacks(id)) do
-      local k = r.bag .. ":" .. r.slot
-      local was = p.had[k]
-      if was then seen[k] = true; if r.count >= was then merged = merged + r.count - was else moved = true end
-      else new[#new + 1] = r; sum = sum + r.count end
-    end
-    for k in pairs(p.had) do if not seen[k] then moved = true end end
     local way = onWay(id)
-    if moved or sum + merged > p.n then
-      if not way then L.pend[id] = nil end               -- (your own ones moved, or more came another way: it can't be told apart any more)
+    local fresh = way or p.at and GetTime() - p.at < 2      -- (the bags and the body don't always tell in the same order)
+    local mine, sum = {}, 0
+    for _, r in ipairs(stacks(id)) do
+      local g = r.guid
+      if g and not p.own[g] then
+        local had = p.ids[g]
+        if fresh then p.ids[g] = r.count                      -- (it came just now, or something went on top of it)
+        elseif not had or r.count > had then p.ids[g] = nil; p.own[g] = true      -- (came another way, or you put yours on it)
+        else p.ids[g] = r.count end
+        if p.ids[g] then mine[#mine + 1] = r; sum = sum + r.count end
+      end
+    end
+    if sum > p.n then
+      if not way then L.pend[id] = nil end                 -- (more than came off bodies: it can't be told apart)
     else
-      -- (fewer than came in: still on the way, or gone since)
-      if not way and not (p.at and GetTime() - p.at < 2) then p.n = sum + merged; if sum == 0 then L.pend[id] = nil end end
-      for _, r in ipairs(new) do
+      if not fresh then p.n = sum; if sum == 0 then L.pend[id] = nil end end
+      -- (what the clean-up list never suggests for being yours isn't deleted here either)
+      local keep = K.inSet(id) or S.BiBIsTracked and S.BiBIsTracked(id) or S.BiBHearth and S.BiBHearth.find and S.BiBHearth.find(id)
+      for _, r in ipairs(mine) do
         r.unwanted = true
         K.itemData(r); r.quest, r.questStart = K.questInfo(r.bag, r.slot)
-        if not r.locked and not L.wanted(r) then L.bad[#L.bad + 1] = r end
+        if not keep and not r.locked and not L.wanted(r) then L.bad[#L.bad + 1] = r end
       end
     end
   end
@@ -740,19 +773,48 @@ local function canSkin()
   end
   return false
 end
+function L.threshold()
+  local ok, q = pcall(function() local f = C_PartyInfo and C_PartyInfo.GetLootThreshold or GetLootThreshold; return f and f() end)
+  return ok and q or nil
+end
+-- there's a stack of it in your bags that it can go on
+-- (put: what this body already gave to your stacks)
+local function fits(e, put)
+  local most = e.r and tonumber(e.r.maxStack) or 1
+  if most < 2 then return false end
+  for _, r in ipairs(stacks(e.r.id)) do
+    local k = r.bag .. ":" .. r.slot
+    if r.count + (put[k] or 0) + e.count <= most then put[k] = (put[k] or 0) + e.count; return true end
+  end
+  return false
+end
 -- take what you want (all: the rest too)
 function L.take(all)
   local c, left = L.c(), {}
   local bin = c.lf and c.lfDo == "delete"
   local skin = c.lf and not bin and c.lfSkin and canSkin()
   local room = L.free()
-  for i = tonumber(clean(GetNumLootItems())) or 0, 1, -1 do
+  local put = {}
+  -- you're the master looter: what has to be handed out waits for a click of yours on it
+  local m, who = L.master()
+  local over = m and (who == nil or who == 0) and (tonumber(clean(L.threshold())) or 2) or 99
+  local function mine(e) return e.kind ~= "item" or e.quality < over end
+  local function get(i, e) e.asked, L.took = true, true; LootSlot(i) end
+  local last = tonumber(clean(GetNumLootItems())) or 0
+  for i = last, 1, -1 do                                 -- (what you want first: the rest may not take its place)
     local e = L.loot[i]
-    if e and not e.gone and not e.locked then
-      if e.want or all or skin or bin and room > 0 then
-        if not e.want and not all and bin and e.r and e.r.id and not e.bin then note(e); room = room - 1 end
-        e.asked, L.took = true, true
-        LootSlot(i)
+    if e and not e.gone and not e.locked and e.want and mine(e) then
+      if e.kind == "item" and not (bin and fits(e, put)) then room = room - 1 end
+      get(i, e)
+    end
+  end
+  for i = last, 1, -1 do
+    local e = L.loot[i]
+    if e and not e.gone and not e.locked and not e.want then
+      if not mine(e) then left[#left + 1] = e
+      elseif all or skin or bin and room > 0 then
+        if not all and bin and e.r and e.r.id and not e.bin then note(e); room = room - 1 end
+        get(i, e)
       else left[#left + 1] = e end
     end
   end
@@ -769,6 +831,13 @@ function L.done()
   for _, e in pairs(L.loot) do if not e.gone and not e.locked and (e.want or e.asked) then return false end end
   return true
 end
+-- master loot: only the game's window can hand things out
+function L.master()
+  local ok, m, who, raid = pcall(function() if C_PartyInfo and C_PartyInfo.GetLootMethod then return C_PartyInfo.GetLootMethod() end end)
+  m, who, raid = ok and clean(m), ok and clean(who) or nil, ok and clean(raid) or nil
+  if who == nil and raid and UnitIsUnit then who = clean(UnitIsUnit("raid" .. raid, "player")) and 0 or 1 end
+  return m == (Enum and Enum.LootMethod and Enum.LootMethod.Masterlooter or 2), who      -- (who: 0 = you, 1 to 4 = your party)
+end
 local passed
 function L.pass(game)
   local c = L.c()
@@ -783,6 +852,8 @@ function L.pass(game)
 end
 local function shut()
   if not L.open or not L.done() then return end
+  local m, who = L.master()
+  if m and (who == nil or who == 0) then return end        -- (you hand the loot out, or that can't be told: the body stays open)
   local c = L.c()
   local auto, any = c.lf and not L.byHand, false
   for _, e in pairs(L.loot) do if not e.gone then any = true end end
@@ -840,59 +911,273 @@ local function npcName(D, id) local r = D.npc and D.npc[id]; return type(r) == "
 local function objName(D, id) local r = D.obj and D.obj[id]; return type(r) == "table" and r[1] or type(r) == "string" and r or nil end
 local function pct(v) v = v / 100; return v >= 10 and string.format("%d%%", v + 0.5) or v >= 1 and string.format("%.1f%%", v) or string.format("%.2f%%", v) end
 L.pct = pct
-local function zoneOf(D, key)
-  local m = D.spm and D.spm[key]
-  if type(m) ~= "table" then return nil end
-  local best, n = nil, -1
-  for ui, l in pairs(m) do if type(ui) == "number" and type(l) == "table" and #l > n then best, n = ui, #l end end
-  local ok, i = pcall(function() return best and C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(best) end)
-  return ok and type(i) == "table" and i.name or nil
+---------------------------------------------------------------------------
+-- Where it comes from, the closest to you first (user 2026-12-26: "it should show closest options"). ForeverDB's spawn
+-- points: spw = the world (yards), spm = map spots (0-1000). Inside a dungeon counts as its door
+---------------------------------------------------------------------------
+local geo
+-- ForeverDB says "the world" for these three: their rows in `dng`
+local DOOR = { [229] = 1583, [230] = 1584, [249] = 2159 }
+local function geography(D)
+  if geo and geo.of == D then return geo end
+  geo = { of = D, map = {}, door = {} }
+  for _, r in pairs(type(D.umaa) == "table" and D.umaa or {}) do      -- { map, continent, area, the part of the map (0-1): x, y, x, y, its corners in the world }
+    if r[1] ~= 947 and not geo.map[r[1]] and tonumber(r[12]) then geo.map[r[1]] = r end
+  end
+  local function door(inst, row)
+    if type(row) ~= "table" or type(row[3]) ~= "table" or geo.door[inst] then return end
+    local l = { name = row[1] }
+    for i = 1, #row[3] - 2, 3 do
+      local c, x, y = geo.at(row[3][i], row[3][i + 1], row[3][i + 2])
+      if c then l[#l + 1] = { c, x, y } end
+    end
+    if l[1] then geo.door[inst] = l end
+  end
+  function geo.at(ui, mx, my)
+    local r = geo.map[ui]
+    if not r then return nil end
+    local u, v = (mx / 1000 - r[4]) / (r[6] - r[4]), (my / 1000 - r[5]) / (r[7] - r[5])
+    return r[2], r[11] - v * (r[11] - r[8]), r[12] - u * (r[12] - r[9])
+  end
+  local ids = {}
+  for id in pairs(type(D.dng) == "table" and D.dng or {}) do ids[#ids + 1] = id end
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    local a = type(D.area) == "table" and D.area[id]
+    if type(a) == "table" and tonumber(a[2]) and a[2] > 1 then door(a[2], D.dng[id]) end
+  end
+  for inst, id in pairs(DOOR) do door(inst, type(D.dng) == "table" and D.dng[id]) end
+  return geo
 end
-local infoCache = {}
--- { { which tick, text }, ... } from ForeverDB, without prices
+-- you: { continent, x, y, inst = the dungeon you're in }; nil when it can't be known
+local function myPlace(D)
+  local g = geography(D)
+  local ok, x, y, _, i = pcall(UnitPosition or error, "player")
+  x, y, i = ok and clean(x) or nil, ok and clean(y) or nil, ok and clean(i) or nil
+  local at
+  if IsInInstance and clean(IsInInstance()) and GetInstanceInfo then
+    local ok2, id = pcall(function() return clean((select(8, GetInstanceInfo()))) end)
+    at = ok2 and tonumber(id) or nil
+  end
+  if not at and type(x) == "number" and type(y) == "number" and type(i) == "number" then
+    if not g.door[i] then return { i, x, y } end
+    at = i
+  end
+  if not at then return nil end
+  local d = g.door[at] and g.door[at][1]
+  return d and { d[1], d[2], d[3], inst = at } or { -1, 0, 0, inst = at }      -- (a dungeon whose door isn't known: only what's in it is near)
+end
+-- how far the closest spawn of "c123" / "o45" is (nil: not on your continent, or not known) and where that is:
+-- { map = } or { i, x, y } or { inst = }
+local function closest(D, key, me)
+  local g = geography(D)
+  local best, at, any
+  local function try(c, x, y, ui, inst)
+    if me and c == me[1] then
+      local d = (x - me[2]) ^ 2 + (y - me[3]) ^ 2
+      if not best or d < best then best, at = d, inst and { inst = inst } or ui and { map = ui } or { c, x, y } end
+    end
+  end
+  local w = type(D.spw) == "table" and D.spw[key]
+  for _, l in ipairs(type(w) == "table" and w or {}) do
+    local c = l[1]
+    if me and me.inst == c then return 0, { inst = c, here = true } end
+    local door = g.door[c]
+    if door then
+      any = any or { inst = c }
+      for _, d in ipairs(door) do try(d[1], d[2], d[3], nil, c) end
+    elseif c > 1 and not (me and me[1] == c) then any = any or { inst = c }
+    else
+      any = any or { c, l[2], l[3] }
+      if me and me[1] == c then for i = 2, #l - 1, 2 do
+        local d = (l[i] - me[2]) ^ 2 + (l[i + 1] - me[3]) ^ 2
+        if not best or d < best then best, at = d, { c, l[i], l[i + 1] } end
+      end end
+    end
+  end
+  local m = type(D.spm) == "table" and D.spm[key]
+  for ui, l in pairs(type(m) == "table" and m or {}) do
+    if type(l) == "table" and l[2] then
+      any = any or { map = ui }
+      for i = 1, #l - 1, 2 do
+        local c, x, y = g.at(ui, l[i], l[i + 1])
+        if c then try(c, x, y, ui) end
+      end
+    end
+  end
+  return best and math.sqrt(best) or nil, at or any
+end
+local function mapName(ui)
+  local ok, i = pcall(function() return C_Map.GetMapInfo(ui) end)
+  return ok and type(i) == "table" and clean(i.name) or nil
+end
+local function placeName(D, p)
+  if not p then return nil end
+  if p.inst then
+    local ok, n = pcall(function() return clean(GetRealZoneText(p.inst)) end)
+    if ok and type(n) == "string" and n ~= "" then return n end
+    local d = geography(D).door[p.inst]
+    return d and d.name or "a dungeon"
+  end
+  if p.map then return mapName(p.map) end
+  local ok, n = pcall(function()
+    local v = CreateVector2D(p[2], p[3])
+    local ui, pos = C_Map.GetMapPosFromWorldPos(p[1], v)
+    if not ui then return nil end
+    local x, y = pos:GetXY()
+    local i = C_Map.GetMapInfoAtPosition and C_Map.GetMapInfoAtPosition(ui, x, y)
+    return type(i) == "table" and i.name or mapName(ui)
+  end)
+  return ok and clean(n) or nil
+end
+-- yours or your enemy's: "A", "H", "AH" (both, or simply neutral: a boar) in ForeverDB's nfac
+local function side() local ok, f = pcall(UnitFactionGroup, "player"); f = ok and clean(f); return f == "Alliance" and "A" or f == "Horde" and "H" or nil end
+-- only there during a game event (27 = every night)
+local function eventOnly(D, npc)
+  local l = type(D.nevent) == "table" and D.nevent[npc]
+  if type(l) ~= "table" or not l[1] then return false end
+  for _, e in ipairs(l) do if e == 27 then return false end end
+  return true
+end
+-- l = { { "c" / "o" / "i", id, chance, name }, ... }, best chance first. Back: the same by distance, one for each name
+local function byDistance(D, l, me)
+  for k, s in ipairs(l) do
+    s.k, s.d, s.at, s.poor = s.k or k, nil, nil, nil
+    if s[1] ~= "i" then s.d, s.at = closest(D, s[1] .. s[2], me) end
+    s.late = s[1] == "c" and eventOnly(D, s[2]) and 1 or 0
+  end
+  table.sort(l, function(a, b)
+    if a.late ~= b.late then return a.late < b.late end
+    if (a.d == nil) ~= (b.d == nil) then return a.d ~= nil end
+    if a.d and a.d ~= b.d then return a.d < b.d end
+    return a.k < b.k
+  end)
+  -- close by, but it hardly ever drops it, and something about as close drops it ten times as often: further down
+  local top, j = 0, 1
+  for _, s in ipairs(l) do
+    if s.d and s.late == 0 then
+      while l[j] and l[j].d and l[j].late == 0 and l[j].d <= s.d * 2 + 200 do top = math.max(top, l[j][3]); j = j + 1 end
+      s.poor = s[3] > 0 and s[3] * 10 <= top
+    end
+  end
+  local out, seen = {}, {}
+  -- (near and worth it, near but it hardly drops it, then what's far away, nowhere, or only there during an event)
+  for pass = 1, 3 do for _, s in ipairs(l) do
+    if pass == (s.poor and 2 or s.d and s.late == 0 and 1 or 3) and not seen[s[4]] then seen[s[4]] = true; out[#out + 1] = s end
+  end end
+  return out
+end
+local function yards(d)
+  if d < 10 then return "right here" end
+  d = math.floor(d / 10 + 0.5) * 10
+  return (d >= 1000 and math.floor(d / 1000) .. "," .. string.format("%03d", d % 1000) or tostring(d)) .. " yd"
+end
+local function far(s, me) if s.at and s.at.here then return "in here" end return s.d and yards(s.d) or me and me[1] >= 0 and s.at and "far away" or nil end
+local RANK = { [1] = " elite", [2] = " rare elite", [3] = " boss", [4] = " rare" }
+local infoCache, nearCache = {}, {}
+-- from ForeverDB, what doesn't change while you walk: { rate =, src = { drops }, vend = { vendors }, rest = { { which tick, text }, ... } }
 local function info(id)
   local o = infoCache[id]
   if o then return o end
   local D = L.db()
-  if not D then return {} end
-  o = {}
-  local src = {}
+  if not D then return nil end
+  o = { src = {}, vend = {}, rest = {} }
+  local mine, all, src = side(), {}, {}
   for _, t in ipairs({ { "drop", "c" }, { "odrop", "o" }, { "idrop", "i" } }) do
     local r = type(D[t[1]]) == "table" and D[t[1]][id]
     for i = 1, type(r) == "table" and #r - 1 or 0, 2 do src[#src + 1] = { t[2], r[i], tonumber(r[i + 1]) or 0 } end
   end
   table.sort(src, function(a, b) if a[3] ~= b[3] then return a[3] > b[3] end return a[2] < b[2] end)
-  local names, seen = {}, {}
+  local nfac = type(D.nfac) == "table" and D.nfac or {}
   for _, s in ipairs(src) do
-    local n = s[1] == "c" and npcName(D, s[2]) or s[1] == "o" and objName(D, s[2]) or s[1] == "i" and type(D.item) == "table" and type(D.item[s[2]]) == "table" and D.item[s[2]][1]
-    if n and not seen[n] then seen[n] = true; names[#names + 1] = n end
+    s[4] = s[1] == "c" and npcName(D, s[2]) or s[1] == "o" and objName(D, s[2]) or s[1] == "i" and type(D.item) == "table" and type(D.item[s[2]]) == "table" and D.item[s[2]][1] or nil
+    if s[4] then
+      all[#all + 1] = s
+      local f = s[1] == "c" and nfac[s[2]]
+      if not f or f ~= mine then o.src[#o.src + 1] = s end      -- (you can't fight your own)
+    end
   end
-  local top = src[1]
-  if top then
-    o[#o + 1] = { "Rate", top[3] > 0 and "Drops: " .. pct(top[3]) .. " at best" or "Drops: how often isn't known" }
-    o[#o + 1] = { "From", "From: " .. table.concat({ names[1], names[2] }, ", ") .. (#names > 2 and " and " .. (#names - 2) .. " more" or "") }
-    local z = top[1] ~= "i" and zoneOf(D, top[1] .. top[2])
-    local r = top[1] == "c" and D.npc and D.npc[top[2]]
-    if z then o[#o + 1] = { "Zone", z .. (type(r) == "table" and tonumber(r[3]) and ", level " .. r[3] .. (tonumber(r[4]) and r[4] ~= r[3] and " to " .. r[4] or "") or "") } end
-  elseif type(D.world) == "table" and D.world[id] then o[#o + 1] = { "From", "Drops anywhere from level " .. tostring(D.world[id]) } end
-  local v = type(D.vend) == "table" and D.vend[id]
-  if type(v) == "table" and v[1] then
-    local n, z
-    for _, x in ipairs(v) do n = npcName(D, x); if n then z = zoneOf(D, "c" .. x) break end end
-    if n then o[#o + 1] = { "From", "Sold by " .. n .. (#v > 1 and " and " .. (#v - 1) .. " more" or "") .. (z and " (" .. z .. ")" or "") } end
+  if not o.src[1] then o.src = all end
+  local top = o.src[1]
+  if top then o.rate = top[3] > 0 and "Drops: " .. pct(top[3]) .. " at best" or "Drops: how often isn't known" end
+  if not o.src[1] and type(D.world) == "table" and D.world[id] then o.rest[#o.rest + 1] = { "From", "Drops anywhere from level " .. tostring(D.world[id]) } end
+  local v, any = type(D.vend) == "table" and D.vend[id], {}
+  for _, x in ipairs(type(v) == "table" and v or {}) do
+    local n = npcName(D, x)
+    if n then
+      local s, f = { "c", x, 0, n }, nfac[x]
+      any[#any + 1] = s
+      if not f or f == "AH" or f == mine or not mine then o.vend[#o.vend + 1] = s end      -- (the other side's won't sell to you)
+    end
   end
+  if not o.vend[1] then o.vend = any end
   local q = type(D.rew) == "table" and D.rew[id]
-  if type(q) == "table" and q[1] then o[#o + 1] = { "From", "Reward: " .. questName(D, q[1]) .. (#q > 1 and " and " .. (#q - 1) .. " more" or "") } end
+  if type(q) == "table" and q[1] then o.rest[#o.rest + 1] = { "From", "Reward: " .. questName(D, q[1]) .. (#q > 1 and " and " .. (#q - 1) .. " more" or "") } end
   local m = type(D.rmade) == "table" and D.rmade[id]
   local rec = type(m) == "table" and m[1] and D.recipe and D.recipe[m[1]]
-  if type(rec) == "table" and rec.s then o[#o + 1] = { "From", "Made with " .. lineName(rec.s) .. (tonumber(rec.l) and rec.l > 1 and " (" .. rec.l .. ")" or "") } end
+  if type(rec) == "table" and rec.s then o.rest[#o.rest + 1] = { "From", "Made with " .. lineName(rec.s) .. (tonumber(rec.l) and rec.l > 1 and " (" .. rec.l .. ")" or "") } end
   infoCache[id] = o
   return o
 end
+-- the closest three that drop it and the closest that sells it, from where you stand. A tooltip asks again and again: worked
+-- out anew only after 25 yards, or in another place
+local function near(id, o)
+  local D = L.db()
+  local me = myPlace(D)
+  local n = nearCache[id]
+  if n and (n.me == nil) == (me == nil) and (not me or n.me[1] == me[1] and n.me.inst == me.inst and (n.me[2] - me[2]) ^ 2 + (n.me[3] - me[3]) ^ 2 < 625) then return n end
+  if (L.nearN or 0) > 60 then wipe(nearCache); L.nearN = 0 end
+  n = { me = me, drop = {}, sell = {} }
+  local function pick(from, into, max)
+    local l = byDistance(D, from, me)
+    for i = 1, math.min(max, #l) do
+      local s = l[i]
+      local r = s[1] == "c" and D.npc[s[2]] or {}
+      local lv = tonumber(r[3])
+      into[i] = { name = s[4], rate = s[3], far = far(s, me), d = s.d, place = placeName(D, s.at), late = s.late == 1,
+        level = lv and lv > 0 and " (" .. lv .. (tonumber(r[4]) and r[4] ~= lv and "-" .. r[4] or "") .. (RANK[r[5]] or "") .. ")" or RANK[r[5]] and " (" .. RANK[r[5]]:sub(2) .. ")" or "" }
+    end
+    into.more = #l - #into
+    into.inOrder = #into > 1 and into[1].d ~= nil      -- (true to "closest first": each one is farther than the one before)
+    for i = 2, #into do if into[i].d and (not into[i - 1].d or into[i].d < into[i - 1].d) then into.inOrder = false end end
+  end
+  pick(o.src, n.drop, 3); pick(o.vend, n.sell, 1)
+  nearCache[id] = n; L.nearN = (L.nearN or 0) + 1
+  return n
+end
+L.near = function(id) local o = info(id); return o and near(id, o) end
 local ICOL = { Rate = { 0.66, 0.86, 0.6 }, From = { 0.95, 0.95, 0.95 }, Zone = { 0.79, 0.72, 0.67 }, Vend = { 0.94, 0.84, 0.54 }, Ah = { 0.94, 0.84, 0.54 }, Use = { 0.62, 0.85, 0.91 } }
+-- { { text, colour, what stands at the right }, ... }
 function L.infoLines(r, noUse)
   local c, out = L.c(), {}
-  for _, x in ipairs(info(r.id)) do if c["li" .. x[1]] then out[#out + 1] = { x[2], ICOL[x[1]] } end end
+  local o = info(r.id)
+  if o then
+    if c.liRate and o.rate then out[#out + 1] = { o.rate, ICOL.Rate } end
+    if (c.liFrom or c.liZone) and (o.src[1] or o.vend[1]) then
+      local n = near(r.id, o)
+      local function one(x, lead, rate)
+        local t = lead
+        if c.liFrom then t = t .. x.name .. (c.liZone and x.level or "") .. (x.late and ", only during an event" or "") end
+        if c.liZone and x.place then t = t .. (c.liFrom and ", " or "") .. x.place end
+        local right = {}
+        if rate and c.liRate and x.rate > 0 then right[1] = pct(x.rate) end
+        if c.liZone and x.far then right[#right + 1] = x.far end
+        if t ~= lead or right[1] then out[#out + 1] = { t, c.liFrom and ICOL.From or ICOL.Zone, right[1] and table.concat(right, ", ") or nil } end
+      end
+      if n.drop[1] then
+        if c.liFrom then
+          out[#out + 1] = { n.drop.inOrder and "Drops from, closest first:" or "Drops from:", ICOL.Zone }
+          for _, x in ipairs(n.drop) do one(x, "  ", true) end
+          if n.drop.more > 0 then out[#out + 1] = { "  and " .. n.drop.more .. " more", ICOL.Zone } end
+        else one(n.drop[1], n.drop[1].d and (n.drop.inOrder or not n.drop[2]) and "Closest: " or "Where: ", false) end
+      end
+      if n.sell[1] and c.liFrom then
+        one(n.sell[1], "Sold by ", false)
+        if n.sell.more > 0 then out[#out + 1] = { "  and " .. n.sell.more .. " more who sell it", ICOL.Zone } end
+      end
+    end
+    if c.liFrom then for _, x in ipairs(o.rest) do out[#out + 1] = { x[2], ICOL.From } end end
+  end
   local n = r.count and r.count > 1 and r.count or nil
   if c.liVend and (r.price or 0) > 0 then out[#out + 1] = { "A vendor pays " .. S.BiBMoney(r.price) .. (n and ", " .. S.BiBMoney(r.price * n) .. " for " .. n or ""), ICOL.Vend } end
   local a = c.liAh and L.auction(r)
@@ -940,7 +1225,9 @@ local function onItem(tt, data)
   end
   if li then
     local l = L.infoLines(r, tip)
-    if l[1] then heading(tt, "Loot Information"); for _, x in ipairs(l) do tt:AddLine(x[1], x[2][1], x[2][2], x[2][3]) end end
+    if l[1] then heading(tt, "Loot Information"); for _, x in ipairs(l) do
+      if x[3] then tt:AddDoubleLine(x[1], x[3], x[2][1], x[2][2], x[2][3], 0.8, 0.8, 0.8) else tt:AddLine(x[1], x[2][1], x[2][2], x[2][3]) end
+    end end
   end
 end
 local function onUnit(tt, data)

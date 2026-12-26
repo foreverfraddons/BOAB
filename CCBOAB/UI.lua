@@ -1304,7 +1304,6 @@ function UI:Confirm(text, onYes, yesText)
     confirmWin.no = UI:Button(confirmWin, "Cancel", 120, 26, function() confirmWin:Hide() end)
     confirmWin.no:SetPoint("BOTTOMLEFT", confirmWin, "BOTTOM", 6, 18)
     -- Enter = Yes / OK, Escape = Cancel; every other key goes on to the game
-    confirmWin:EnableKeyboard(true)
     confirmWin:SetScript("OnKeyDown", function(self, key)
       local mine = key == "ENTER" or key == "NUMPADENTER" or key == "ESCAPE"
       if not (InCombatLockdown and InCombatLockdown()) and self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(not mine) end
@@ -1331,6 +1330,10 @@ function UI:Confirm(text, onYes, yesText)
   local left = math.max(4, math.min(sw - w - 4, cx - w / 2 + 64))     -- Yes sits left of centre
   local bottom = math.max(4, math.min(sh - h - 4, cy - 31))
   confirmWin:ClearAllPoints(); confirmWin:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, bottom)
+  -- (in a fight an addon may not pass keys on to the game: then the window doesn't listen to any)
+  local fight = InCombatLockdown and InCombatLockdown()
+  confirmWin:EnableKeyboard(not fight)
+  if not fight and confirmWin.SetPropagateKeyboardInput then confirmWin:SetPropagateKeyboardInput(true) end
   confirmWin:Show(); confirmWin:Raise()
 end
 -- a message with just an OK button

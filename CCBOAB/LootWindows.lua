@@ -134,11 +134,6 @@ local function unpark()
     park(false)
   end)
 end
--- master loot: only the game's window can hand things out
-local function master()
-  local ok, m = pcall(function() return C_PartyInfo and C_PartyInfo.GetLootMethod and C_PartyInfo.GetLootMethod() end)
-  return ok and clean(m) == (Enum and Enum.LootMethod and Enum.LootMethod.Masterlooter or 2)
-end
 local function pickSlot(b, btn)
   local e = b.e
   if not e then return end
@@ -216,7 +211,7 @@ function L.drawLoot()
     local why, col = "", nil
     local worth = e.r and e.r.id and L.worth(e.r, "higher") or 0
     if e.kind == "item" and e.r and e.r.id then why, col = L.why(e.r) end
-    if not e.want then why, col = "Will be deleted: " .. e.why, { 1, 0.5, 0.4 } end
+    if not e.want then why, col = (L.byHand and "You don't want it: " or "Will be deleted: ") .. e.why, { 1, 0.5, 0.4 } end
     b.why:SetText(why); if col then b.why:SetTextColor(col[1], col[2], col[3]) end
     b.price:SetText(worth > 0 and S.BiBMoney(worth) or "")
     b.bg:SetShown(look ~= "tiles"); b:Paint()
@@ -259,7 +254,7 @@ function L.drawLoot()
 end
 function L.showLoot(auto, ex)
   local c = L.c()
-  if ex then showing = example() elseif not c.lw or master() then park(false) return end
+  if ex then showing = example() elseif not c.lw or L.master() then park(false) return end
   if not ex then park(true); showing = nil end
   if not lw then buildLoot() end
   local function up()
@@ -290,7 +285,7 @@ function L.hideLoot() if lw and not showing then lw:Hide() end; unpark() end
 do
   local f = rawget(_G, "LootFrame")
   -- (after the game has put its window in place)
-  if type(f) == "table" and hooksecurefunc and type(f.Open) == "function" then hooksecurefunc(f, "Open", function() if S.db and L.c().lw and not master() then park(true) else park(false) end end) end
+  if type(f) == "table" and hooksecurefunc and type(f.Open) == "function" then hooksecurefunc(f, "Open", function() if S.db and L.c().lw and not L.master() then park(true) else park(false) end end) end
 end
 
 ---------------------------------------------------------------------------
@@ -404,7 +399,7 @@ function L.drawRolls()
     f.hint:SetText(why); f.hint:SetTextColor(col[1], col[2], col[3]); f.hint:SetWordWrap(look == "cards")
     f.hint:SetShown(c.rwHint and look ~= "small"); f.name:SetShown(look ~= "small")
     local ask = not x.me and not x.done
-    local st = x.won or x.done and "The roll is over" or x.me and (x.me[1] == 0 and "You passed" or "You: " .. (TYPE_NAME[x.me[1]] or "?") .. (x.me[2] and x.me[2] > 0 and " " .. x.me[2] or "")) or ""
+    local st = x.won or x.me and (x.me[1] == 0 and "You passed" or "You: " .. (TYPE_NAME[x.me[1]] or "?") .. (x.me[2] and x.me[2] > 0 and " " .. x.me[2] or "")) or x.done and "The roll is over" or ""
     f.state:SetText(st); f.state:SetShown(not ask); f.state:SetTextColor(1, 0.82, 0.48)
     local l = {}
     for _, k in ipairs({ 1, 4, 2, 0 }) do

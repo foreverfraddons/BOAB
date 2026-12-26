@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 54) end
+if S.ModuleRev then S:ModuleRev("BiB", 55) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -69,11 +69,16 @@ local DEF = {
 }
 own.BiBDEF = DEF                       -- for Host.lua's merge (rev 29): a default doesn't beat a choice
 local function copy(v) if type(v) ~= "table" then return v end local c = {} for k, x in pairs(v) do c[k] = copy(x) end return c end
+local filled, filledAt                 -- (asked for a thousand times in one drawing: the defaults are looked through once a frame)
 local function cfg()
   local g = G()
   g.bib = type(g.bib) == "table" and g.bib or {}
   local b = g.bib
-  for k, v in pairs(DEF) do if b[k] == nil then b[k] = copy(v) end end
+  local now = GetTime()
+  if filled ~= b or filledAt ~= now then
+    for k, v in pairs(DEF) do if b[k] == nil then b[k] = copy(v) end end
+    filled, filledAt = b, now
+  end
   if not b.r44 then
     -- rev 44: sorting off keeps the layout now. It used to drop the sections, and they came back with the sorting:
     -- groupWas does that for a set-up from then, until a layout is picked
@@ -716,7 +721,7 @@ do
         end
       end
     end
-    if r.classID == 9 and not known and not (use and trade) then           -- (not all there yet: look again for 5 seconds)
+    if r.classID == 9 and not known and not (use and (trade or r.subID == 0)) then           -- (not all there yet: look again for 5 seconds)
       local k = r.link or r.id
       tries[k] = tries[k] or GetTime()
       if GetTime() - tries[k] < 5 then missing = true; again(1) return nil end
@@ -1358,11 +1363,6 @@ local function region(b, key, suffix)
   end
 end
 
-local function hideBit(b, k)
-  local v = b[k]
-  if type(v) == "table" and type(v.Hide) == "function" then v:Hide() end
-end
-
 local function makeButton(bag, slot, parent)
   nextBtn = nextBtn + 1
   local name = "CC_BiBItem" .. nextBtn
@@ -1575,7 +1575,7 @@ local function paint(b, r, c)
       if CooldownFrame_Set then pcall(CooldownFrame_Set, b.bibCool, st, du, en) elseif b.bibCool.SetCooldown then b.bibCool:SetCooldown(st, du) end
       b.bibCool:Show()
     elseif b.bibCool.Clear then pcall(b.bibCool.Clear, b.bibCool) end
-  end
+  elseif b.bibCool and b.bibCool.Clear then pcall(b.bibCool.Clear, b.bibCool) end      -- (switched off while one was running)
   if own.Loot and own.Loot.mark then own.Loot.mark(b, r) end          -- (what it's for, rev 54: LootWindows.lua)
 end
 
@@ -1632,7 +1632,6 @@ local function applyBackground(c)
   end
 end
 
-local placed = {}         -- bag:slot -> true for the buttons on screen
 local function slotSig()
   local t = {}
   for _, bag in ipairs(bagList()) do t[#t + 1] = bag .. "=" .. numSlots(bag) .. ":" .. CS.family(bag) end
@@ -1992,7 +1991,15 @@ do
     local m = memo[id] or {}; memo[id] = m
     local now = GetTime()
     if WEAPON[id] then
-      local ok, main, mainT, _, _, off, offT = pcall(function() return GetWeaponEnchantInfo() end)
+      local ok, main, mainT, _, _, off, offT = pcall(function()
+        local f = C_Item and C_Item.GetWeaponEnchantInfo
+        if not (f and Enum and Enum.WeaponSlot) then return GetWeaponEnchantInfo() end      -- (the old one: only there with the game's own fallbacks)
+        local on, t
+        for _, slot in pairs(Enum.WeaponSlot) do for _, e in pairs(f(slot) or {}) do
+          if clean(e.hasEnchant) then on = true; local l = tonumber(clean(e.timeLeft)); if l and l > 0 then t = math.min(t or math.huge, l) end end
+        end end
+        return on or false, t
+      end)
       if ok and not (issecretvalue and (issecretvalue(main) or issecretvalue(mainT) or issecretvalue(off) or issecretvalue(offT))) then
         -- (main / off hand: the first one to run out counts)
         local t
@@ -2126,6 +2133,7 @@ do
       if combat() then slotsShort = true; return nil end
       b = makeButton(bag, slot); btns[key] = b
       b:HookScript("PostClick", trackMenu)
+      b:HookScript("PostClick", function(self, btn) if own.Loot and own.Loot.click then own.Loot.click(self, btn) end end)
       b:Hide()
     end
     return b
@@ -2219,7 +2227,6 @@ do
     b.bibBar = f.kind == "item" or nil
     paint(b, r, cfg())
     if b.bibCool and (f.kind == "item" or f.kind == "bar") then numbers(b.bibCool, false); quiet[#quiet + 1] = b.bibCool end
-    placed[r.bag .. ":" .. r.slot] = true
     used[#used + 1] = b
     return b
   end
@@ -3014,7 +3021,6 @@ local function layout()
   local hdrH = (c.headers and (c.group or c.split or c.kept)) and HDR_H or 0
   for _, b in pairs(btns) do b:Hide() end
   for _, h in ipairs(headers) do h:Hide() end
-  wipe(placed)
   HS.noGhosts()
   CS.count(list)
   local secs = sections(HS.pull(list, fullW), c, onlyBag, true)      -- the hearthstone has its own button (rev 32)
@@ -3040,8 +3046,7 @@ local function layout()
       b:SetPoint("TOPLEFT", win.content, "TOPLEFT", bx, -by)
       b:Show()
       paint(b, r, c)
-      placed[r.bag .. ":" .. r.slot] = true
-    end
+      end
   end
   local function place(s, x0, y0, bw)
     local hdrH = nameH(s)
@@ -3267,7 +3272,7 @@ function S:BiBSellJunk(quiet)
     return
   end
   local ok = pcall(sell)
-  if not ok then if not quiet then S:Print("The game didn't let Command Center sell the junk - use the vendor's \"Sell junk\" button.") end return end
+  if not ok then if not quiet then S:Print("The game didn't let B.O.A.B. sell the junk - use the vendor's \"Sell junk\" button.") end return end
   local m = value
   S:Print(string.format("Selling %d junk item%s for %s.", #queue, #queue == 1 and "" or "s",
     S.BiBMoney(m)))
@@ -3484,7 +3489,8 @@ local function build(hidden)
   end)
   win:HookScript("OnHide", function()
     if win.search then if not cfg().searchKeep then win.search:SetText("") end; win.search:ClearFocus() end
-    onlyBag = nil
+    if onlyBag ~= nil then onlyBag = nil; layoutDirty = true end      -- (opened again: all of them)
+    if win.sizing then win:StopMovingOrSizing(); win.sizing = false; layoutDirty = true end      -- (closed with the corner still held)
     -- new items stop being new once you've seen them
     if win.anyNew then
       win.anyNew = false
@@ -3572,7 +3578,6 @@ local function want(kind)
     if k == "toggle" then S:ToggleBiB() elseif k == "open" then S:ShowBiB() else S:HideBiB() end
   end)
 end
-S.BiBWant = want
 
 local hooked = false
 local function hookBlizz()
@@ -4592,7 +4597,7 @@ do
     end
     UI:Skin(bar, function() D.paintTabs() end)
     local pf = CreateFrame("Frame", nil, f); pf:SetPoint("TOPLEFT", PADX, -(HEAD + TOOLS_H + 9)); pf:SetSize(IW + 14, 90)
-    D.pin = newPage(pf); D.pinBox = pf
+    D.pin = newPage(pf)
     pins(D.pin)
     D.rule = UI:Line(f, W - 4)
     D.title = UI:Text(f, "", "large")
@@ -4866,7 +4871,6 @@ local function bankBags()
   end
   return out
 end
-S.BiBBankBags = bankBags
 
 local function recordBank()
   if not bankOpen or not S.db or cfg().bankMemory == false then return end
@@ -4899,7 +4903,6 @@ local function recordBank()
   if CS.find then CS.find.refresh() end
   if bankWin and bankWin:IsShown() then S:RefreshBiBBank() end
 end
-S.BiBRecordBank = recordBank
 
 local recPending = false
 local function recordSoon(delay)
@@ -4970,7 +4973,6 @@ local function recordGuild()
   st.guilds[gname] = rec
   if bankWin and bankWin:IsShown() then S:RefreshBiBBank() end
 end
-S.BiBRecordGuild = recordGuild
 -- the guild bank log (item moves per tab + the gold log), when the game gives it
 local MONEY_TAB = (tonumber(MAX_GUILDBANK_TABS) or 8) + 1
 local function recordGuildLog()
@@ -5221,6 +5223,7 @@ local function inSet(id)
   end
   return setItems[id] and true or false
 end
+own.inSet = inSet                          -- (for own.K, at the end of the file: this name ends before that)
 local function isToy(id)
   if not (id and C_ToyBox and C_ToyBox.GetToyInfo) then return false end
   local ok, tid = pcall(C_ToyBox.GetToyInfo, id)
@@ -5242,7 +5245,6 @@ local RULES = {
 }
 local RULE = {}
 for _, x in ipairs(RULES) do RULE[x.value] = x end
-S.BiBBankRules = RULES
 
 local function boxOf(r, boxes)
   if not r.id then return nil end
@@ -5291,6 +5293,7 @@ local function groupItems(items, v, c)
   vc.split, vc.reagentSplit, vc.empty = false, false, "none"
   vc.plain = v.noSort and true or nil      -- sorting off: slot by slot, in any layout
   if v.group == "sections" then vc.group = true; return sections(items, vc) end
+  rebuildTypeRank()                        -- (the bank can be drawn before the bags ever were)
   local out, by = {}, {}
   for _, r in ipairs(items) do
     local k = v.group == "bag" and r.bag or 0
@@ -5655,11 +5658,11 @@ end
 local function stopTabDrag()
   local t = tabDrag
   if not t then return end
+  local idx = tabDropIndex()               -- (while it still counts as the one being dragged: where the marker is)
   tabDrag = nil
   t:SetAlpha(1)
   t.justDragged = GetTime()
   if tabMarker then tabMarker:Hide() end
-  local idx = tabDropIndex()
   local keys = {}
   for _, b in ipairs(shownTabs()) do keys[#keys + 1] = b.tabKey end
   moveTab(t.tabKey, idx, keys)
@@ -5829,7 +5832,7 @@ table.insert(S.ItemMenuExtras, function(add, id)
   if not (id and S.BiBIsOn and S:BiBIsOn()) then return end
   local on = S.BiBIsTracked(id)
   add({ text = on and "Stop tracking in B.O.A.B.'s bank" or "Track in B.O.A.B.'s bank", tip = "Shows how many you have (bank + bags) along the bottom of B.O.A.B.'s bank window.",
-    func = function() S.BiBTrack(id, not on); S:Print(on and "No longer tracked in B.O.A.B.'s bank." or "Tracked - see the bottom of B.O.A.B.'s bank window (/ccenter bank).") end })
+    func = function() S.BiBTrack(id, not on); S:Print(on and "No longer tracked in B.O.A.B.'s bank." or "Tracked - see the bottom of B.O.A.B.'s bank window (" .. (S.standalone and "/boab bank" or "/ccenter bank") .. ").") end })
 end)
 
 local function bankTab(i)
@@ -6006,6 +6009,7 @@ end
 
 function S:RefreshBiBBank()
   if not bankWin then return end
+  if not bankWin:IsShown() then return end      -- (drawn when it opens)
   local c = cfg()
   local v, boxes = bcfg()
   local how = S.BiBBankHow(v)
@@ -6015,6 +6019,8 @@ function S:RefreshBiBBank()
   local live = bankOpen and who == charKey()
   if live and combat() then bankWin.combatPending = true; return end
   local list, total, used, src, empties
+  local bagsWait = missing                 -- (the bags may be waiting for item names too: theirs isn't forgotten)
+  missing = false
   if live then list, empties, total, used = liveRecords(); src = { at = time() }
   else list, total, used, src, empties = bankRecords(who) end
   if v.noSort then                       -- (the order the slots are drawn in, and the Sort button)
@@ -6031,7 +6037,6 @@ function S:RefreshBiBBank()
   for k, x in pairs(c) do pc[k] = x end
   pc.empty = v.free == "all" and "all" or "one"
   local liveUsed = {}
-  missing = false
   -- which box each item belongs to
   local inBox, rest = {}, {}
   for _, bx in ipairs(boxes) do inBox[bx] = {} end
@@ -6300,7 +6305,11 @@ function S:RefreshBiBBank()
   if bankWin.gameBtn then bankWin.gameBtn:SetShown(live and true or false) end
   updateDrag(true)
   S.BiBBankLit()
-  if missing then C_Timer.After(0.6, function() if bankWin:IsShown() then S:RefreshBiBBank() end end) end
+  if missing and not bankWin.askAgain then
+    bankWin.askAgain = true                -- (one at a time)
+    C_Timer.After(0.6, function() bankWin.askAgain = nil; if bankWin:IsShown() then S:RefreshBiBBank() end end)
+  end
+  missing = missing or bagsWait
 end
 
 local function later(fn) C_Timer.After(0, fn) end
@@ -6489,7 +6498,11 @@ do
     changed()
   end
   function CS.delete(x)
-    CS.keep(x.id, nil)
+    local other                              -- (another character's own copy of it keeps its tick)
+    for _, l in pairs(type(cfg().bagSections) == "table" and cfg().bagSections or {}) do
+      if type(l) == "table" and l ~= CS.list() then for _, s in ipairs(l) do if type(s) == "table" and s.id == x.id then other = true end end end
+    end
+    if not other then CS.keep(x.id, nil) end
     for i, s in ipairs(CS.list()) do if s == x then table.remove(CS.list(), i) break end end
     CAT_NAME[x.id] = nil
     if cfg().emptyWith == x.id then cfg().emptyWith = "empty" end
@@ -6604,7 +6617,10 @@ do
     if not GetCursorInfo then return end
     local kind, id = GetCursorInfo()
     if kind ~= "item" or not id then return end
-    for _, r in ipairs((S.BiBScan(true))) do if r.id == id and r.locked then return r end end
+    for _, bag in ipairs(S.BiBBags()) do for slot = 1, numSlots(bag) do      -- (looks at the slots only: this runs at every pick-up)
+      local s = slotInfo(bag, slot)
+      if s and s.id == id and s.locked then s.bag, s.slot = bag, slot; itemData(s); s.quest, s.questStart = questInfo(bag, slot); return s end
+    end end
   end
   local function drop(x)
     local r = held()
@@ -6637,7 +6653,7 @@ do
   function CS.zone(x, x0, y0, w, h) spots[#spots + 1] = { x, x0, y0, w, h } end
   function CS.cursor()
     for _, f in ipairs(zones) do f:Hide() end
-    if #spots == 0 then return end
+    if #spots == 0 or not (win and win:IsShown()) then return end
     local r = held()
     if not r then return end
     local at = CS.of(r)
@@ -7243,8 +7259,6 @@ do
     CS.cell, CS.sp, CS.cols = cell, sp, cols
     local l = CS.loose or {}
     if not l[1] then return end
-    local room = 0
-    for _, s in ipairs(l) do local _, hc = squares(s.custom, cell, sp, cols); room = room + hc end
     local full = tileW > 0 and { { x = 0, y = 0, w = tileW + sp, h = tileH + sp } } or {}
     -- (one you opened keeps its place before the others)
     table.sort(l, function(a, b)
@@ -7264,7 +7278,9 @@ do
       local bc, br, best
       if not CS.hit(c0 * cell, r0 * cell, w, h, full) then bc, br = c0, r0
       else
-        for rr = math.max(0, r0 - 12), r0 + room + 4 do for cc = 0, cols - wc do
+        local last = r0                       -- (down to under the lowest one there is: that's always free)
+        for _, o in ipairs(full) do last = math.max(last, math.ceil((o.y + o.h + sp) / cell) + 1) end
+        for rr = math.max(0, r0 - 12), last do for cc = 0, cols - wc do
           local d = (cc - c0) ^ 2 + (rr - r0) ^ 2
           if (not best or d < best) and not CS.hit(cc * cell, rr * cell, w, h, full) then best, bc, br = d, cc, rr end
         end end
@@ -8196,7 +8212,7 @@ do
     if #q < (tonumber(cfg().searchFrom) or 2) or not cfg().search or cfg().findList == false or not win:IsShown() then F.hide() return end
     if not box then make() end
     if not box:IsShown() then stale = true end               -- (opened again: with what's there now)
-    F.found = { collect(q) }
+    collect(q)
     box:ClearAllPoints(); box:SetPoint("TOPLEFT", win.search, "BOTTOMLEFT", 0, -3)
     box:SetWidth(math.max(360, win.search:GetWidth() or 0))
     box:Show()
@@ -8491,6 +8507,7 @@ local function buildBank()
   bankWin:HookScript("OnHide", function()
     if not cfg().searchKeep or cfg().bankSearch == false then bankWin.search:SetText("") end
     bankWin.search:ClearFocus(); bankView = nil
+    if bankWin.sizing then bankWin:StopMovingOrSizing(); bankWin.sizing = false end
     endDrag()
     if tabDrag then tabDrag:SetAlpha(1); tabDrag = nil; if tabMarker then tabMarker:Hide() end end
     -- closing BiB's bank at the banker ends the visit, like closing the game's bank
@@ -8518,7 +8535,7 @@ local function endBankVisit()
   endingVisit = true
   local f = _G.BankFrame
   if f and f.IsShown and f:IsShown() then
-    if HideUIPanel then pcall(HideUIPanel, f) end
+    if HideUIPanel and not combat() then pcall(HideUIPanel, f) end      -- (in a fight it only makes the game complain)
     if f:IsShown() then pcall(f.Hide, f) end
   end
   if C_Bank and C_Bank.CloseBankFrame then pcall(C_Bank.CloseBankFrame) end
@@ -8622,7 +8639,7 @@ local function logEntries(g, which)
   else
     for tab, list in pairs(log.tabs or {}) do
       if which == "all" or which == tab then
-        for _, e in ipairs(list) do e.tab = tab; out[#out + 1] = e end
+        for _, e in ipairs(list) do out[#out + 1] = setmetatable({ tab = tab }, { __index = e }) end      -- (the saved ones stay as they are)
       end
     end
   end
@@ -9026,7 +9043,6 @@ local function extrasSection()
     rec.inv = inv
     if inv.money then rec.money, rec.moneyAt = inv.money, time() end
   end
-  S.BiBRecordInv = recordInv
   local invPending = false
   local function invSoon()
     if invPending then return end
@@ -9488,6 +9504,6 @@ end
 -- What the Looting files use (rev 54: Looting.lua, LootWindows.lua, LootPage.lua, loaded after this one)
 ---------------------------------------------------------------------------
 own.K = { cfg = cfg, G = G, copy = copy, clean = clean, combat = combat, TH = TH, itemData = itemData, slotInfo = slotInfo, questInfo = questInfo, pickup = pickup, numSlots = numSlots,
-  family = function(b) return CS.family(b) end, scan = scan, typeOf = CS.typeOf, typeName = CS.typeName, itemWindow = function(o) CS.itemWindow(o) end, cant = COL.cant, classItem = classItem, charKey = function() return S.BiBCharKey() end, qColor = qColor,
+  family = function(b) return CS.family(b) end, scan = scan, isTool = function(r) return TOOLS[tonumber(r.id)] or r.classID == 2 and r.subID == 20 or false end, inSet = own.inSet, typeOf = CS.typeOf, typeName = CS.typeName, itemWindow = function(o) CS.itemWindow(o) end, cant = COL.cant, classItem = classItem, charKey = function() return S.BiBCharKey() end, qColor = qColor,
   edgeLines = edgeLines, setEdge = setEdge, btns = btns, dimAll = dimAll, win = function() return win end,
   loaded = function(name) return C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded(name) and true or false end }
