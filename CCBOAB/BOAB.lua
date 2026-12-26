@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 49) end
+if S.ModuleRev then S:ModuleRev("BiB", 50) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -35,6 +35,7 @@ local DEF = {
   slot = "theme", slotColor = { 0.13, 0.13, 0.15 }, slotAlpha = 0.9, round = 0,
   -- sorting
   sortButton = false,                -- a button by the search box that sorts what you see (rev 41 / 48)
+  overfill = false,                  -- Overfill Protection: no more ammo than the quiver has room for (rev 50)
   noSort = false,                    -- sorting off: items stay in your bags' own order, in any layout (rev 38 / 44)
   sort = "type", desc = false, group = true, flow = true, headers = true, split = false,
   empty = "one", reagentSplit = true, reagentColor = { 0.25, 0.75, 0.45 }, newFirst = true, junkLast = true, cats = {},
@@ -3534,7 +3535,7 @@ do
   local D = { pages = {}, tabs = {}, p = 0, at = "Layout" }
   S.BiBDrawer = D
   local TABS = { { "Layout", "layout", "Layout and sections" }, { "Look", "look", "Size and colours" }, { "Marks", "marks", "Marks on items" },
-    { "Window", "window", "Search, bags and gold" }, { "Active bar", "actbar", "Active bar" }, { "Bank", "bank", "Bank" }, { "General", "general", "General" } }
+    { "Window", "window", "Search, bags and gold" }, { "Active bar", "actbar", "Active bar" }, { "Ammo bag", "ammo", "Ammo bag and other bags" }, { "Bank", "bank", "Bank" }, { "General", "general", "General" } }
   local OLD = { "Look", "Layout", "Layout", "Marks", "General", "Marks" }     -- the options window's tabs, by number
 
   local function bags() S:RefreshBiB(true) end
@@ -3548,7 +3549,7 @@ do
   -- rows ---------------------------------------------------------------------------------------------
   -- r.when: shown only while it's true; r.sync: brings it up to date
   local function add(p, f, h, when, sync)
-    local r = { f = f, h = h, when = when, sync = sync }
+    local r = { f = f, h = h, when = when, sync = sync, sec = p.sec }
     p.rows[#p.rows + 1] = r
     return r
   end
@@ -3613,6 +3614,7 @@ do
     end)
     b.kind, b.click = "tick", function() b:GetScript("OnClick")(b) end
     add(p, b, 26, when, function() b.label:SetText(textOf(text)); b:SetAlpha(off and off() and 0.4 or 1); paint() end).what = text
+    p.rows[#p.rows].tip = tip
     return b
   end
   local function select(p, text, opts, get, set, when, off)
@@ -3653,7 +3655,7 @@ do
     add(p, f, 27, when, function()
       s:SetValue(COL.bright(k))
       if box then local c, e = COL.base(k), TH().edge; box.t:SetColorTexture(c[1], c[2], c[3], 1); setEdge(box, e[1], e[2], e[3], 1) end
-    end)
+    end).name = text
   end
   local function swatch(p, text, get, after, when)
     local b = CreateFrame("Button", nil, p.frame); b:SetSize(IW, 24)
@@ -3661,7 +3663,7 @@ do
     local x = CreateFrame("Frame", nil, b); x:SetSize(34, 18); x:SetPoint("RIGHT", 0, 0)
     x.t = x:CreateTexture(nil, "ARTWORK"); x.t:SetAllPoints(); edgeLines(x)
     b:SetScript("OnClick", function() COL.pick(get(), function() after(); D.refresh() end) end)
-    add(p, b, 26, when, function() local c, e = get(), TH().edge; x.t:SetColorTexture(c[1], c[2], c[3], 1); setEdge(x, e[1], e[2], e[3], 1) end)
+    add(p, b, 26, when, function() local c, e = get(), TH().edge; x.t:SetColorTexture(c[1], c[2], c[3], 1); setEdge(x, e[1], e[2], e[3], 1) end).name = text
   end
   local function head(p, text, when)
     local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 24)
@@ -3669,6 +3671,7 @@ do
     UI:Skin(f.label, function(self) local g = TH().gold; self:SetTextColor(g[1], g[2], g[3]) end)
     local l = UI:Line(f, IW); l:SetPoint("BOTTOMLEFT", 0, 0)
     p.marks[text] = add(p, f, 30, when)
+    p.sec, p.marks[text].head = text, true
   end
   local function note(p, text, h, when)
     local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, h)
@@ -3684,7 +3687,7 @@ do
       if prev then b:SetPoint("LEFT", prev, "RIGHT", 8, 0) else b:SetPoint("LEFT", 0, 0) end
       prev = b
     end
-    add(p, f, 32, when)
+    add(p, f, 32, when).names = list
   end
   -- one of a few, all in view
   local function choice(p, text, list, get, set, when)
@@ -3701,6 +3704,7 @@ do
       local v = get()
       for _, b in ipairs(f.btns) do b.primary = b.value == v; b:Paint() end
     end).what = text
+    if not text then p.rows[#p.rows].name = p.nameless end
     return f
   end
 
@@ -3788,6 +3792,7 @@ do
       for i = #ord + 1, #rows do rows[i]:Hide() end
       f:SetHeight(math.max(1, n * 24))
     end)
+    p.rows[#p.rows].name, p.rows[#p.rows].words = "Which sections, and their order", "category categories move up down free slots join edit"
   end
   function make.Layout(p)
     choice(p, "Layout", D.LAYOUTS, D.layout, D.setLayout)
@@ -3804,28 +3809,6 @@ do
     tick(p, "Small sections side by side", val("flow"), put("flow"), "Packs little sections next to each other instead of one per row.", function() return D.layout() ~= "none" end)
     tick(p, "Reagent bag in its own box", val("reagentSplit"), put("reagentSplit"), "Keeps the reagent bag's slots apart from your other bags, inside a coloured border.")
     swatch(p, "Colour of the reagent box", val("reagentColor"), bags, val("reagentSplit"))
-    -- a box for one of your bags (rev 45)
-    local function bagKey()
-      local l = CS.bagKeys()
-      for _, o in ipairs(l) do if o.value == D.bagKey then return D.bagKey end end
-      D.bagKey = l[1] and l[1].value
-      return D.bagKey
-    end
-    local function box() return CS.boxOfKey(bagKey()) end
-    head(p, "A box for one of your bags")
-    select(p, "Which bag", CS.bagKeys, bagKey, function(v) D.bagKey = v end)
-    tick(p, "Show it in a box of its own", function() return box() ~= nil end, function(v)
-      if v then CS.addBag(bagKey()) elseif box() then CS.delete(box()) end
-      S.BiBOrderChanged()
-    end, "Your quiver, ammo pouch, soul bag, herb bag or any other bag, in every layout.")
-    choice(p, "Show it as", CS.LOOKS, function() return box() and CS.look(box()) end, function(v)
-      local x = box()
-      if x then x.look = v ~= "slots" and v or nil; CS.opened[x.id] = nil; bags() end
-    end, box)
-    for _, t in ipairs(CS.TICKS) do
-      tick(p, t[2], function() return box() and CS.isOn(box(), t) end, function(v) if box() then CS.setOn(box(), t, v) end end, t[3], function() return box() and CS.canTick(box(), t) end)
-    end
-    buttons(p, { { "Name, colour, border...", 170, function(self) CS.menu(self, box()) end } }, box)
     head(p, "More sorting")
     tick(p, "Reverse the order", val("desc"), put("desc"))
     tick(p, "Keep items in place while open", val("hold"), put("hold"), "Items keep their spot until you close and open your bags again - nothing jumps around under your mouse.")
@@ -3865,6 +3848,7 @@ do
     slide(p, "Window size", 0.6, 1.6, 0.05, val("scale"), put("scale"), pct)
     slide(p, "Slot corners", 0, 5, 1, val("round"), put("round", both), function(v) return ROUND[math.floor(v + 0.5)] or "" end)
     head(p, "Colours")
+    p.nameless = "Match my UI, or my own look"
     choice(p, nil, { { value = false, text = "Match my UI", w = 194, tip = "Follows EllesmereUI when that's on, and the theme without it." }, { value = true, text = "My own colours", w = 194, tip = "Pick the background, border and slots yourself." } }, own1, D.setStyle)
     select(p, "Background", { { value = "theme", text = "Theme" }, { value = "solid", text = "Solid colour" }, { value = "dark", text = "Dark dialog" }, { value = "dialog", text = "Dialog" },
       { value = "tooltip", text = "Tooltip" }, { value = "marble", text = "Marble" }, { value = "rock", text = "Rock" } }, val("bg"), put("bg"), own1)
@@ -3907,6 +3891,8 @@ do
     colour(p, "quest", "Quest items", nil, val("questMark"))
     select(p, "New items' glow", HS.lists.styles, val("newGlowStyle", "full"), put("newGlowStyle", COL.changed), val("newGlow"))
     buttons(p, { { "Usual colours", 120, usual({ "quality", "new", "bad", "quest" }) } })
+    local need = { ["Quality border"] = "Quality border", ["New items"] = "New items glow", ["Can't use"] = "Red on what I can't use", ["Quest items"] = "Quest items", ["New items' glow"] = "New items glow" }
+    for _, x in ipairs(p.rows) do x.need = need[x.name or x.what] end
   end
 
   function make.Window(p)
@@ -3962,6 +3948,89 @@ do
       f.none:SetShown(#l == 0)
       f:SetHeight(math.max(1, n) * 26)
     end)
+    p.rows[#p.rows].name, p.rows[#p.rows].words = "Items on the active bar", "buff alert flask potion trinket remove order"
+  end
+  -- your quiver, pouch and other bags (rev 50, user 2026-12-26: "That needs to be clearer and easier to use, make the
+  -- Ammo bag its own tab like the active bar"): one row per bag, and under them the settings of the one you clicked
+  local function bagKey()
+    local l = CS.bagKeys()
+    for _, o in ipairs(l) do if o.value == D.bagKey then return D.bagKey end end
+    D.bagKey = l[1] and l[1].value
+    return D.bagKey
+  end
+  local function bagBox() return CS.boxOfKey(bagKey()) end
+  local function bagRows(p)
+    local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 28)
+    local rows, n = {}, 0
+    local function paint(row)
+      local g, on = TH().gold, row.key == D.bagKey
+      row.bg:SetColorTexture(g[1], g[2], g[3], on and 0.14 or row.hot and 0.07 or 0)
+      row.mark:SetColorTexture(g[1], g[2], g[3], 1); row.mark:SetShown(on)
+    end
+    local function line(i)
+      local row = CreateFrame("Button", nil, f)
+      row:SetSize(IW, 26); row:SetPoint("TOPLEFT", 0, -(i - 1) * 28)
+      row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints()
+      row.mark = row:CreateTexture(nil, "ARTWORK"); row.mark:SetPoint("TOPLEFT"); row.mark:SetPoint("BOTTOMLEFT"); row.mark:SetWidth(2)
+      row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(20, 20); row.icon:SetPoint("LEFT", 7, 0); row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+      row.n = UI:Text(row, ""); row.n:SetPoint("LEFT", 34, 0); row.n:SetPoint("RIGHT", -176, 0); row.n:SetWordWrap(false)
+      row.room = UI:Text(row, "", "small", "RIGHT"); row.room:SetPoint("RIGHT", -94, 0); row.room:SetWidth(80)
+      row.own = UI:Check(row, "Own box", false, function(v)
+        D.bagKey = row.key
+        local x = CS.boxOfKey(row.key)
+        if v and not x then CS.addBag(row.key) elseif x and not v then CS.delete(x) end
+        S.BiBOrderChanged(); D.refresh()
+      end, "Shows this bag in a box of its own in your bag window, in every layout.")
+      row.own:SetPoint("LEFT", IW - 86, 0)
+      row:SetScript("OnEnter", function() row.hot = true; paint(row) end)
+      row:SetScript("OnLeave", function() row.hot = false; paint(row) end)
+      row:SetScript("OnClick", function() D.bagKey = row.key; D.refresh() end)
+      UI:Skin(row, function() paint(row) end)
+      return row
+    end
+    D.bagRows = rows
+    add(p, f, function() return math.max(1, n) * 28 + 4 end, nil, function()
+      local l = CS.bagKeys()
+      n = #l; bagKey()
+      for i, o in ipairs(l) do
+        local row = rows[i] or line(i)
+        rows[i], row.key = row, o.value
+        local icon, used, slots = CS.bagInfo(o.value)
+        row.icon:SetTexture(icon); row.n:SetText(o.text)
+        row.room:SetText(slots > 0 and ("|cff888888" .. (used >= slots and "full" or used .. " of " .. slots) .. "|r") or "")
+        row.own:SetChecked(CS.boxOfKey(o.value) ~= nil)
+        paint(row); row:Show()
+      end
+      for i = #l + 1, #rows do rows[i]:Hide() end
+      f:SetHeight(math.max(1, n) * 28)
+    end)
+    p.rows[#p.rows].name, p.rows[#p.rows].words = "Own box for a bag", "quiver ammo pouch arrows bullets soul shard herb bag backpack"
+  end
+  make["Ammo bag"] = function(p)
+    note(p, "Tick Own box to show a bag in a box of its own in your bag window. Click a bag to change how its box looks.", 32)
+    bagRows(p)
+    head(p, "Its box")
+    local h = p.marks["Its box"]
+    h.sync = function()
+      local x = bagBox()
+      local name = x and x.name
+      for _, o in ipairs(CS.bagKeys()) do if not x and o.value == D.bagKey then name = o.text end end
+      h.f.label:SetText(name or "")
+    end
+    note(p, "It has no box of its own yet: its items are with the rest.", 22, function() return not bagBox() end)
+    choice(p, "Show it as", CS.LOOKS, function() return bagBox() and CS.look(bagBox()) end, function(v)
+      local x = bagBox()
+      if x then x.look = v ~= "slots" and v or nil; CS.opened[x.id] = nil; bags() end
+    end, bagBox)
+    for _, t in ipairs(CS.TICKS) do
+      tick(p, t[2], function() return bagBox() and CS.isOn(bagBox(), t) end, function(v) if bagBox() then CS.setOn(bagBox(), t, v) end end, t[3], function() return bagBox() and CS.canTick(bagBox(), t) end)
+    end
+    tick(p, "Border around it", function() return bagBox() and bagBox().border end, function(v) if bagBox() then bagBox().border = v or nil; S.BiBOrderChanged() end end, nil, bagBox)
+    buttons(p, { { "Rename...", 100, function() if bagBox() then CS.rename(bagBox()) end end, "Leave it empty for the bag's own name." },
+      { "Colour...", 100, function(self) if bagBox() then CS.colours(self, bagBox()) end end } }, bagBox)
+    head(p, "Buying ammo")
+    tick(p, "Overfill Protection", val("overfill"), function(v) cfg().overfill = v; if v then CS.guardBuying() end end,
+      "Stops you from buying more arrows or bullets than fit in the quiver or ammo pouch you wear. Buy too many at once and you get what fits. It works whether or not the bag has a box of its own; without a quiver or pouch for them nothing is held back. Addons that restock for you are held to it too.")
   end
   make["Active bar"] = function(p)
     local L = HS.lists
@@ -4044,7 +4113,7 @@ do
     buttons(p, { { "Reset look and sorting...", 180, function()
       UI:Confirm("Put every B.O.A.B. look and sorting option back to how it started?", function()
         local c = cfg()
-        for k, v in pairs(DEF) do if k ~= "on" and k ~= "bankMemory" and k ~= "bankWindow" and not k:find("^open") then c[k] = copy(v) end end
+        for k, v in pairs(DEF) do if k ~= "on" and k ~= "bankMemory" and k ~= "bankWindow" and k ~= "overfill" and not k:find("^open") then c[k] = copy(v) end end
         c.ownStyle, c.ownLook, c.place = nil, nil, nil
         rebuildTypeRank(); S.BiBRestyle(); HS.floatDraw(); D.refresh()
       end, "Reset")
@@ -4069,6 +4138,164 @@ do
     local f = CreateFrame("Frame", nil, parent); f:SetPoint("TOPLEFT", 0, 0); f:SetSize(IW, 10)
     return { frame = f, rows = {}, marks = {}, height = 0 }
   end
+  -- the search in the title bar: every setting of every page by its name, its heading, its tab and its explanation.
+  -- With nothing typed it suggests a few. A click (or Enter) goes there and lights it up.
+  D.TRY = { "Layout", "Sort by", "Sort button by the search box", "Own box for a bag", "Overfill Protection", "Items on the active bar", "See my bank from anywhere" }
+  function D.page(at)
+    local p = D.pages[at]
+    if not p then
+      p = newPage(D.child); D.pages[at] = p
+      p.frame:SetShown(at == D.at)
+      make[at](p)
+    end
+    return p
+  end
+  function D.index()
+    if D.idx then return D.idx end
+    local out = {}
+    local function put(p, tab, r, i)
+      local function one(name, tip) out[#out + 1] = { name = name, tab = tab, r = r, p = p, i = i, tip = tip, words = r.words } end
+      if r.names then for _, x in ipairs(r.names) do one(x[1], x[4]) end
+      elseif r.what or r.name then one(r.what or r.name, r.tip) end
+    end
+    local at = D.at
+    for i, r in ipairs(D.pin.rows) do                          -- (over every page; the Bank page has its own)
+      D.at = "Bank"; local bankOnly = r.when and r.when()
+      D.at = "Layout"; if not r.when or r.when() then bankOnly = false end
+      D.at = at
+      put(D.pin, bankOnly and "Bank" or false, r, i)
+    end
+    for _, x in ipairs(TABS) do for i, r in ipairs(D.page(x[1]).rows) do put(D.pages[x[1]], x[1], r, i) end end
+    D.idx = out
+    return out
+  end
+  local function plain(t) return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+  -- the best first: the name starts with it, a word of the name does, it's in the name, in the heading or tab, in the explanation
+  function D.find(q)
+    local words, out = {}, {}
+    for w in plain(q):lower():gsub("color", "colour"):gmatch("%S+") do words[#words + 1] = w end
+    if #words == 0 then
+      for _, n in ipairs(D.TRY) do for _, e in ipairs(D.index()) do if textOf(e.name) == n then out[#out + 1] = e break end end end
+      return out
+    end
+    for n, e in ipairs(D.index()) do
+      local name = plain(textOf(e.name)):lower()
+      local sec, tab = (e.r.sec or ""):lower(), (e.tab or ""):lower()
+      local far = ((type(e.tip) == "string" and e.tip or "") .. " " .. (e.words or "")):lower()
+      local score = 0
+      for i, w in ipairs(words) do
+        local at = name:find(w, 1, true)
+        local s = at == 1 and i == 1 and 0 or at and (" " .. name):find("[%s%(%-'\"]" .. w:gsub("%p", "%%%0")) and 1 or at and 2 or sec:find(w, 1, true) and 3 or tab:find(w, 1, true) and 4 or far:find(w, 1, true) and 7
+        if not s then score = nil break end
+        score = score + s
+      end
+      if score then e.score, e.n = score, n; out[#out + 1] = e end
+    end
+    table.sort(out, function(a, b) if a.score ~= b.score then return a.score < b.score end return a.n < b.n end)
+    return out
+  end
+  function D.shownRow(r) return not r.when or r.when() and true or false end
+  function D.goTo(e)
+    D.findHide(true)
+    D.select(e.tab or (e.p == D.pin and D.at == "Bank" and e.r.when and not e.r.when() and "Layout") or D.at)
+    -- (not there with the settings as they are: the nearest one above it, which is mostly the switch it needs)
+    local i = e.i
+    if e.r.need and not D.shownRow(e.r) then for k, o in ipairs(e.p.rows) do if o.what == e.r.need then i = k end end end
+    while i > 1 and not (D.shownRow(e.p.rows[i]) and (i == e.i or e.p.rows[i].what or e.p.rows[i].name or e.p.rows[i].head)) do i = i - 1 end
+    local r = e.p.rows[i]
+    if not (r and D.shownRow(r)) then return end
+    if e.p ~= D.pin and r.y then
+      local function there() D.scroll:SetVerticalScroll(math.max(0, math.min(r.y - 40, e.p.height - (D.scroll:GetHeight() or 0)))) end
+      there()
+      C_Timer.After(0, function() if D.open and D.lit == r and D.pages[D.at] == e.p then there() end end)      -- (the page may only now have its height)
+    end
+    local g = D.glow
+    if not g then
+      g = CreateFrame("Frame", nil, D.panel); D.glow = g
+      g.t = g:CreateTexture(nil, "OVERLAY"); g.t:SetAllPoints()
+      g:SetScript("OnUpdate", function(self, el)
+        self.left = self.left - el
+        if self.left <= 0 then self:Hide() return end
+        self:SetAlpha(math.min(1, self.left))
+      end)
+    end
+    local c = TH().gold
+    g.t:SetColorTexture(c[1], c[2], c[3], 0.28)
+    g:SetParent(r.f); g:ClearAllPoints(); g:SetPoint("TOPLEFT", -4, 0); g:SetPoint("BOTTOMRIGHT", 4, 0)
+    g:SetFrameLevel((r.f:GetFrameLevel() or 1) + 8)
+    g.left, D.lit = 2.5, r; g:SetAlpha(1); g:Show()
+  end
+  function D.findHide(clear)
+    local s = D.search
+    if not s then return end
+    if s.list then s.list:Hide() end
+    if clear then s:SetText(""); s:ClearFocus(); if s.list then s.list:Hide() end end
+  end
+  function D.findDraw()
+    local s, SHOW, ROW = D.search, 8, 24
+    local l = s.list
+    if not l then
+      l = CreateFrame("Frame", nil, D.panel, BackdropTemplateMixin and "BackdropTemplate" or nil)
+      s.list, l.rows = l, {}
+      l:SetFrameStrata("DIALOG"); l:EnableMouse(true); l:Hide()
+      l:SetPoint("TOPRIGHT", s, "BOTTOMRIGHT", 0, -3); l:SetWidth(IW)
+      UI:Skin(l, function(self, th) UI.Flat(self, th.bg, 1, th.edge, 1) end)
+      l.head = UI:Text(l, "", "small"); l.head:SetPoint("TOPLEFT", 10, -7); l.head:SetTextColor(0.55, 0.55, 0.55)
+      for i = 1, SHOW do
+        local b = CreateFrame("Button", nil, l)
+        b:SetSize(IW - 8, ROW); b:SetPoint("TOPLEFT", 4, -22 - (i - 1) * ROW)
+        b.bg = b:CreateTexture(nil, "BACKGROUND"); b.bg:SetAllPoints()
+        b.at = UI:Text(b, "", "small", "RIGHT"); b.at:SetPoint("RIGHT", -6, 0); b.at:SetTextColor(0.55, 0.55, 0.55)
+        b.name = UI:Text(b, ""); b.name:SetPoint("LEFT", 6, 0); b.name:SetPoint("RIGHT", b.at, "LEFT", -8, 0); b.name:SetWordWrap(false)
+        b:SetScript("OnEnter", function(self) s.sel = i; D.findPaint() end)
+        b:SetScript("OnClick", function(self) if self.e then D.goTo(self.e) end end)
+        l.rows[i] = b
+      end
+      -- a click anywhere else puts it away; what you typed stays
+      pcall(l.RegisterEvent, l, "GLOBAL_MOUSE_DOWN")
+      l:SetScript("OnEvent", function(self) if self:IsShown() and not self:IsMouseOver() and not s:IsMouseOver() then self:Hide(); s:ClearFocus() end end)
+    end
+    local q = s:GetText() or ""
+    s.found, s.sel = D.find(q), 1
+    local n = math.min(SHOW, #s.found)
+    l.head:SetText(not q:find("%S") and "Suggestions" or n == 0 and "No setting with that name. Try another word." or #s.found > n and ("The first " .. n .. " of " .. #s.found .. ": type more to narrow it down") or "Click one to go there")
+    for i, b in ipairs(l.rows) do
+      local e = i <= n and s.found[i] or nil
+      b.e = e; b:SetShown(e ~= nil)
+      if e then
+        b.name:SetText(plain(textOf(e.name))); b.name:SetAlpha((e.p == D.pin or D.shownRow(e.r)) and 1 or 0.5)
+        b.at:SetText(e.tab and (e.tab .. (e.r.sec and ", " .. e.r.sec or "")) or "At the top")
+      end
+    end
+    l:SetHeight(26 + n * ROW)
+    l:Show(); D.findPaint()
+  end
+  function D.findPaint()
+    local g = TH().gold
+    for i, b in ipairs(D.search.list.rows) do b.bg:SetColorTexture(g[1], g[2], g[3], i == D.search.sel and 0.16 or 0) end
+  end
+  function D.addSearch(f)
+    local s = UI:Edit(f, 210, 20, "Search settings...", function() end)
+    D.search = s
+    s:SetPoint("TOPRIGHT", -36, -5)
+    s:HookScript("OnEditFocusGained", function() D.findDraw() end)
+    s:HookScript("OnTextChanged", function(self) if self:HasFocus() then D.findDraw() end end)
+    s:HookScript("OnMouseDown", function(self) if self:HasFocus() then D.findDraw() end end)
+    s:HookScript("OnEscapePressed", function() D.findHide(true) end)
+    s:HookScript("OnEnterPressed", function()
+      if not (s.list and s.list:IsShown()) then return end
+      local e = s.found[s.sel]
+      if e then D.goTo(e) else D.findHide() end
+    end)
+    s:HookScript("OnArrowPressed", function(_, k)
+      if not (s.list and s.list:IsShown()) or #s.found == 0 or k ~= "UP" and k ~= "DOWN" then return end
+      s.sel = math.max(1, math.min(math.min(8, #s.found), s.sel + (k == "UP" and -1 or 1)))
+      D.findPaint()
+    end)
+    if s.SetAltArrowKeyMode then s:SetAltArrowKeyMode(false) end
+    f:HookScript("OnHide", function() D.findHide(true) end)
+  end
+
   function D.build()
     -- the clip is as wide as what's out; the drawer hangs on its outer edge, so it comes from behind the bag
     local clip = CreateFrame("Frame", "CC_BiBDrawer", UIParent)
@@ -4083,6 +4310,7 @@ do
     f:SetScript("OnDragStart", function() if not D.host then clip:StartMoving() end end)
     f:SetScript("OnDragStop", function() clip:StopMovingOrSizing() end)
     f.close:SetScript("OnClick", function() D.close() end)
+    D.addSearch(f)
     -- Escape hides it by name
     f:HookScript("OnHide", function(self) if not self:IsShown() then D.gone() end end)
     f:SetScript("OnReceiveDrag", function() if D.at == "Active bar" then HS.drop() end end)
@@ -4091,13 +4319,12 @@ do
     local bar = CreateFrame("Frame", nil, f); bar:SetPoint("TOPLEFT", 2, -(HEAD + 3)); bar:SetSize(W - 4, TOOLS_H)
     bar.bg = bar:CreateTexture(nil, "BACKGROUND"); bar.bg:SetAllPoints()
     bar.line = bar:CreateTexture(nil, "ARTWORK"); bar.line:SetPoint("BOTTOMLEFT"); bar.line:SetPoint("BOTTOMRIGHT"); bar.line:SetHeight(1)
-    local bw = (W - 4) / #TABS
     for i, x in ipairs(TABS) do
       local b = CreateFrame("Button", nil, bar)
-      b:SetSize(bw, TOOLS_H); b:SetPoint("LEFT", (i - 1) * bw, 0)
       b.bg = b:CreateTexture(nil, "BACKGROUND", nil, 1); b.bg:SetAllPoints()
       b.icon = UI:Icon(b, "set_" .. x[2], 20); b.icon:SetPoint("TOP", 0, -7)
-      b.label = UI:Text(b, x[1], "small", "CENTER"); b.label:SetPoint("BOTTOM", 0, 7); b.label:SetWidth(bw); b.label:SetWordWrap(false)
+      b.label = UI:Text(b, x[1], "small", "CENTER"); b.label:SetPoint("BOTTOM", 0, 7); b.label:SetWordWrap(false)
+      b:SetSize((W - 4) / #TABS, TOOLS_H)
       b.mark = b:CreateTexture(nil, "ARTWORK", nil, 1); b.mark:SetPoint("BOTTOMLEFT"); b.mark:SetPoint("BOTTOMRIGHT"); b.mark:SetHeight(2)
       b:SetScript("OnEnter", function(self) self.hot = true; D.paintTabs() end)
       b:SetScript("OnLeave", function(self) self.hot = false; D.paintTabs() end)
@@ -4108,6 +4335,14 @@ do
       b.name = x[1]; D.tabs[i] = b
     end
     D.toolbar = bar
+    -- (as wide as their names need, with the same room around each)
+    local wide, left = 0, 0
+    for _, b in ipairs(D.tabs) do b.w = b.label:GetStringWidth() or 0; wide = wide + b.w end
+    for _, b in ipairs(D.tabs) do
+      local w = wide < W - 4 and b.w + (W - 4 - wide) / #D.tabs or (W - 4) / #D.tabs
+      b:ClearAllPoints(); b:SetPoint("LEFT", left, 0); b:SetSize(w, TOOLS_H); b.label:SetWidth(w)
+      left = left + w
+    end
     UI:Skin(bar, function() D.paintTabs() end)
     local pf = CreateFrame("Frame", nil, f); pf:SetPoint("TOPLEFT", PADX, -(HEAD + TOOLS_H + 9)); pf:SetSize(IW + 14, 90)
     D.pin = newPage(pf); D.pinBox = pf
@@ -4173,8 +4408,7 @@ do
     if not make[at] then at = "Layout" end
     local new = at ~= D.at or not D.pages[at]
     D.at = at
-    local p = D.pages[at]
-    if not p then p = newPage(D.child); D.pages[at] = p; make[at](p) end
+    local p = D.page(at)
     for k, o in pairs(D.pages) do o.frame:SetShown(k == at) end
     D.paintTabs()
     if new then D.scroll:SetVerticalScroll(0) end
@@ -4271,12 +4505,14 @@ do
     D.leaving = true
     D.open, D.p, D.side, D.flip, D.key, D.held, D.glide = false, 0, nil, nil, nil, nil, nil
     D.panel:Hide(); D.clip:Hide()
+    if D.glow then D.glow:Hide() end
     D.leaving = nil
     lit()
   end
   function D.close()
     if not D.open then return end
     D.open = false
+    D.findHide(true)
     if PlaySound and SOUNDKIT and SOUNDKIT.IG_CHARACTER_INFO_CLOSE then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_CLOSE) end
     lit()
     if not D.host then D.gone() end                          -- (hanging on a window it slides back in: D.tick)
@@ -6617,7 +6853,7 @@ do
     end
   end
 
-  -- its settings: a menu (right-click on it, Edit in the list) and the drawer's Layout page -------------
+  -- its settings: a menu (right-click on it, Edit in the list) and the drawer's Ammo bag page -------------
   local function changed() S.BiBOrderChanged() end
   local TICKS = {
     { "all", "Only what is in this bag", "Off: the same kind of item in your other bags shows in this box too.", true, function(fam) return fam > 0 end },
@@ -6629,6 +6865,13 @@ do
   function CS.isOn(x, t) if t[4] then return not x[t[1]] end return x[t[1]] ~= false end
   function CS.setOn(x, t, v) if t[4] then x[t[1]] = not v or nil elseif v then x[t[1]] = nil else x[t[1]] = false end; changed() end
   function CS.canTick(x, t) return not t[5] or (t[5](famKey(x.bag), x) and true or false) end
+  function CS.rename(x)
+    C_Timer.After(0, function() UI:Prompt("Name for this box:", x.name, function(v)
+      v = tostring(v or ""):gsub("|", ""):gsub("^%s+", ""):gsub("%s+$", ""):sub(1, 40)
+      if v == "" then x.auto = true else x.name, x.auto = v, nil; CAT_NAME[x.id] = v end
+      changed()
+    end) end)
+  end
   local usual = CS.menu
   function CS.menu(anchor, x)
     if not (x and x.bag) then return usual(anchor, x) end
@@ -6641,18 +6884,137 @@ do
       if CS.canTick(x, t) then items[#items + 1] = { text = t[2], tip = t[3], checked = CS.isOn(x, t), func = function() CS.setOn(x, t, not CS.isOn(x, t)) end } end
     end
     items[#items + 1] = { text = "Border around it", checked = x.border, func = function() x.border = not x.border or nil; changed() end }
-    items[#items + 1] = { text = "Rename...", tip = "Leave it empty for the bag's own name.", func = function()
-      C_Timer.After(0, function() UI:Prompt("Name for this box:", x.name, function(v)
-        v = tostring(v or ""):gsub("|", ""):gsub("^%s+", ""):gsub("%s+$", ""):sub(1, 40)
-        if v == "" then x.auto = true else x.name, x.auto = v, nil; CAT_NAME[x.id] = v end
-        changed()
-      end) end)
-    end }
+    items[#items + 1] = { text = "Rename...", tip = "Leave it empty for the bag's own name.", func = function() CS.rename(x) end }
     items[#items + 1] = { text = "Colour...", func = function() C_Timer.After(0, function() CS.colours(anchor, x) end) end }
-    items[#items + 1] = { text = "All settings...", func = function() S.BiBDrawer.bagKey = x.bag; S:ShowBiBOptions("Layout") end }
+    items[#items + 1] = { text = "All settings...", func = function() S.BiBDrawer.bagKey = x.bag; S:ShowBiBOptions("Ammo bag") end }
     items[#items + 1] = { text = "Remove this box", tip = "Its items go back to their usual sections.", func = function() CS.delete(x) end }
     UI:Menu(anchor, items)
   end
+
+  -- a bag of CS.bagKeys: its icon, slots in use, slots
+  local function slotOf(bag, s)
+    local ok, i = pcall(function() return CC and CC.GetContainerItemInfo and CC.GetContainerItemInfo(bag, s) end)
+    if ok and type(i) == "table" then return tonumber(clean(i.itemID)), tonumber(clean(i.stackCount)) or 1 end
+  end
+  function CS.bagInfo(k)
+    local icon, used, slots = nil, 0, 0
+    for _, bag in ipairs(bagList()) do
+      local n = numSlots(bag)
+      if n > 0 and key(bag, CS.family(bag)) == k then
+        slots = slots + n
+        for s = 1, n do if slotOf(bag, s) then used = used + 1 end end
+        local ok, v = pcall(function() local i = inv(bag); return i and GetInventoryItemTexture and GetInventoryItemTexture("player", i) end)
+        icon = icon or ok and v or nil
+      end
+    end
+    return icon or "Interface\\Buttons\\Button-Backpack-Up", used, slots
+  end
+
+  -- Overfill Protection (rev 50, user 2026-12-26: "stops you from buying more ammo then can fit in the designated bag").
+  -- Every way to buy at a vendor ends in BuyMerchantItem, or in dropping the item from the mouse: the first is wrapped
+  -- (only once you've switched this on, and it lets everything else straight through), the second taken off the mouse.
+  -- coming[item] = { n = bought and not seen in the bags yet, base = how many you had, t }
+  local coming, guarded, saidAt = {}, false, 0
+  local function ammoKind(id)
+    local ok, _, _, _, _, _, class, sub = pcall(GIII, id)
+    local r = { id = id, classID = ok and class or nil, subID = ok and sub or nil }
+    return belongs(r, 1) and 1 or belongs(r, 2) and 2 or nil
+  end
+  local function stackOf(id, index)
+    local ok, _, _, _, _, _, _, _, n = pcall(GII, id)
+    n = ok and tonumber(n) or nil
+    if not n and GetMerchantItemMaxStack then n = tonumber(GetMerchantItemMaxStack(index)) end
+    return n and n > 1 and n or nil
+  end
+  -- how many more fit in the bags for them; nil: you wear none
+  local function roomFor(id, fam, size)
+    local free, part, have, name = 0, {}, {}, nil
+    for _, bag in ipairs(bagList()) do
+      local mine = bag ~= 0 and numSlots(bag) > 0 and CS.family(bag) == fam
+      if mine then name = name or bagName(bag) end
+      for s = 1, numSlots(bag) do
+        local item, n = slotOf(bag, s)
+        if item then have[item] = (have[item] or 0) + n end
+        if mine and not item then free = free + 1
+        elseif mine and (item == id or coming[item]) then
+          part[item] = (part[item] or 0) + math.max(0, (item == id and size or coming[item].size) - n)
+        end
+      end
+    end
+    if not name then return end
+    -- what was bought a moment ago is still on its way
+    local own1 = 0
+    for item, c in pairs(coming) do
+      local left = c.n - math.max(0, (have[item] or 0) - c.base)
+      if left <= 0 or GetTime() - c.t > 5 then coming[item] = nil
+      elseif item == id then own1 = left
+      elseif c.fam == fam then free = free - math.ceil(math.max(0, left - (part[item] or 0)) / c.size) end
+    end
+    return math.max(0, math.max(0, free) * size + (part[id] or 0) - own1), name, own1, have[id] or 0
+  end
+  local function tell(text)
+    if GetTime() - saidAt < 1 then return end
+    saidAt = GetTime()
+    text = "Overfill Protection: " .. text
+    if UIErrorsFrame and UIErrorsFrame.AddMessage then UIErrorsFrame:AddMessage(text, 1, 0.3, 0.2) else S:Print(text) end
+  end
+  -- buying n of a vendor's item: how many of them you may (nil: as many as you like)
+  local function allowed(index, n, silent)
+    if not (cfg().overfill and S:BiBIsOn()) then return end
+    local id = GetMerchantItemID and tonumber(clean(GetMerchantItemID(index)))
+    local fam = id and ammoKind(id)
+    local size = fam and stackOf(id, index)
+    if not size then return end
+    local lot
+    if C_MerchantFrame and C_MerchantFrame.GetItemInfo then local i = C_MerchantFrame.GetItemInfo(index); lot = i and i.stackCount
+    elseif GetMerchantItemInfo then lot = select(4, GetMerchantItemInfo(index)) end
+    lot = math.max(1, tonumber(clean(lot)) or 1)
+    n = math.max(1, math.ceil((tonumber(n) or lot) / lot)) * lot
+    local room, name, before, have = roomFor(id, fam, size)
+    if not room then return end
+    local ok = math.min(n, math.floor(room / lot) * lot)
+    if ok == 0 then
+      tell(room == 0 and ("your " .. name .. " is full.") or ("your " .. name .. " has room for " .. num(room) .. " more, and these come " .. num(lot) .. " at a time."))
+    elseif ok < n then tell("your " .. name .. " has room for " .. num(ok) .. " more, so you bought " .. num(ok) .. " instead of " .. num(n) .. ".") end
+    if ok > 0 and not silent then coming[id] = { n = before + ok, base = have, t = GetTime(), size = size, fam = fam } end
+    return ok, n
+  end
+  function CS.guardBuying()
+    if guarded or type(BuyMerchantItem) ~= "function" then return end
+    guarded = true
+    local buy = BuyMerchantItem
+    BuyMerchantItem = function(index, n, ...)
+      local good, ok, want = pcall(allowed, index, n)
+      if not good or not ok or ok >= want then return buy(index, n, ...) end
+      if ok > 0 then return buy(index, ok, ...) end
+    end
+    if PickupMerchantItem and hooksecurefunc then
+      hooksecurefunc("PickupMerchantItem", function(index)
+        if not GetCursorInfo or GetCursorInfo() ~= "merchant" then return end      -- (also how you sell: then it's your own item)
+        local good, ok = pcall(allowed, index, nil, true)
+        if good and ok == 0 then ClearCursor() end
+      end)
+    end
+  end
+  S:On("MERCHANT_SHOW", function() if cfg().overfill and S:BiBIsOn() then CS.guardBuying() end end)
+  S:On("MERCHANT_CLOSED", function() wipe(coming) end)
+  -- refused by the game (no money, no room, sold out): nothing is on its way
+  S:On("UI_ERROR_MESSAGE", function(_, a, b)
+    if next(coming) == nil then return end
+    a, b = clean(a), clean(b)
+    for _, e in ipairs({ "ERR_NOT_ENOUGH_MONEY", "ERR_INV_FULL", "ERR_VENDOR_SOLD_OUT", "ERR_ITEM_MAX_COUNT" }) do
+      local t = _G[e]
+      if t and (a == t or b == t) then wipe(coming) return end
+    end
+  end)
+  -- the slots in use on the Ammo bag page follow your bags
+  local queued
+  S:On("BAG_UPDATE_DELAYED", function()
+    local D = S.BiBDrawer
+    if queued or not D.open or D.at ~= "Ammo bag" then return end
+    queued = true
+    C_Timer.After(0.3, function() queued = false; if D.open and D.at == "Ammo bag" then D.refresh() end end)
+  end)
 end
 
 ---------------------------------------------------------------------------
