@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 53) end
+if S.ModuleRev then S:ModuleRev("BiB", 54) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -1468,6 +1468,7 @@ local function getButton(bag, slot)
     if combat() then slotsShort = true; return nil end
     b = makeButton(bag, slot); btns[key] = b
     b:HookScript("PostClick", trackMenu)
+    b:HookScript("PostClick", function(self, btn) if own.Loot and own.Loot.click then own.Loot.click(self, btn) end end)
   end
   return b
 end
@@ -1515,6 +1516,7 @@ local function paint(b, r, c)
     setEdge(b)                              -- free slots: no border, nothing lit up
     b.bibDim:Hide(); b.bibBad:Hide()
     b.bibHas = nil
+    if own.Loot and own.Loot.mark then own.Loot.mark(b, r) end
     return
   end
   b.bibHas = true
@@ -1574,6 +1576,7 @@ local function paint(b, r, c)
       b.bibCool:Show()
     elseif b.bibCool.Clear then pcall(b.bibCool.Clear, b.bibCool) end
   end
+  if own.Loot and own.Loot.mark then own.Loot.mark(b, r) end          -- (what it's for, rev 54: LootWindows.lua)
 end
 
 ---------------------------------------------------------------------------
@@ -1654,6 +1657,7 @@ local function dimAll()
       if q ~= "" then dim = not matches(r, q) end
       if lit then dim = r.empty or not r.name or (r.id or "?") .. ":" .. r.name ~= lit end      -- (picked in the search's list, rev 46)
       if hoverBag ~= nil and r.bag ~= hoverBag then dim = true end
+      if own.Loot and own.Loot.only and own.Loot.dims(r) then dim = true end
       CS.shade(b.bibDim, dim)
     end
   end
@@ -1686,6 +1690,7 @@ local function repaint()
   HS.text()
   CS.redraw()
   dimAll()
+  if own.Loot and own.Loot.drawRow then own.Loot.drawRow() end
   return true
 end
 
@@ -3224,6 +3229,7 @@ local function layout()
   for _, r in ipairs(list) do if r.new then anyNew = true break end end
   win.anyNew = anyNew
   layoutDirty, paintDirty, win.stale = false, false, nil
+  if own.Loot and own.Loot.drawRow then own.Loot.drawRow() end
 end
 
 function S:RefreshBiB(full)
@@ -3679,12 +3685,12 @@ S:Listen("LOGIN", function() if S:BiBIsOn() then hookBlizz() end end)
 -- switched off there is none, and it's a window by itself.
 ---------------------------------------------------------------------------
 do
-  local W, TOOLS_H, PADX = 440, 50, 16
+  local W, TOOLS_H, PADX = 480, 50, 16
   local IW = W - PADX * 2 - 14                              -- a row (the scroll bar goes beside it)
   local D = { pages = {}, tabs = {}, p = 0, at = "Layout" }
   S.BiBDrawer = D
   local TABS = { { "Layout", "layout", "Layout and sections" }, { "Look", "look", "Size and colours" }, { "Marks", "marks", "Marks on items" },
-    { "Window", "window", "Bags and gold" }, { "Search", "search", "Search in your bags and bank" }, { "Active bar", "actbar", "Active bar" }, { "Ammo bag", "ammo", "Ammo bag and other bags" }, { "Bank", "bank", "Bank" }, { "General", "general", "General" } }
+    { "Window", "window", "Bags and gold" }, { "Search", "search", "Search in your bags and bank" }, { "Active bar", "actbar", "Active bar" }, { "Ammo bag", "ammo", "Ammo bag and other bags" }, { "Looting", "loot", "Looting" }, { "Bank", "bank", "Bank" }, { "General", "general", "General" } }
   local OLD = { "Look", "Layout", "Layout", "Marks", "General", "Marks" }     -- the options window's tabs, by number
 
   local function bags() S:RefreshBiB(true) end
@@ -4327,6 +4333,15 @@ do
     tick(p, "See my bank from anywhere", val("bankMemory"), put("bankMemory"), "Each time you open the bank B.O.A.B. keeps a copy, so the bank button shows it wherever you are - your other characters' banks too.")
   end
 
+  -- looting (rev 54): its own files, new ones the game only finds after a full restart
+  function make.Looting(p)
+    if not (own.Loot and own.Loot.page) then
+      note(p, "This part is new: close the game completely and start it again, a /reload isn't enough.", 32)
+      return
+    end
+    own.Loot.page(p, { D = D, IW = IW, add = add, tick = tick, select = select, slide = slide, head = head, note = note, buttons = buttons, choice = choice })
+  end
+
   function make.General(p)
     tick(p, "Use B.O.A.B. for my bags", val("on"), function(v)
       S:SetBiBOn(v)
@@ -4427,6 +4442,7 @@ do
   function D.shownRow(r) return not r.when or r.when() and true or false end
   function D.goTo(e)
     D.findHide(true)
+    if e.tab == "Looting" then D.lootPart = e.r.part end
     D.select(e.tab or (e.p == D.pin and D.at == "Bank" and e.r.when and not e.r.when() and "Layout") or D.at)
     -- (not there with the settings as they are: the nearest one above it, which is mostly the switch it needs)
     local i = e.i
@@ -4560,6 +4576,7 @@ do
       b:SetScript("OnLeave", function(self) self.hot = false; D.paintTabs() end)
       b:SetScript("OnClick", function()
         if PlaySound and SOUNDKIT and SOUNDKIT.IG_CHARACTER_INFO_TAB then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_TAB) end
+        D.lootPart = nil                                       -- (the Looting tab starts with its tiles)
         D.select(x[1])
       end)
       b.name = x[1]; D.tabs[i] = b
@@ -4612,6 +4629,7 @@ do
       local title
       for _, x in ipairs(TABS) do if x[1] == D.at then title = x[3] end end
       if D.at == "Bank" then title = S.BiBBankName() or title end
+      if D.at == "Looting" and own.Loot and own.Loot.title then title = own.Loot.title(D) end
       D.title:SetText(title)
       -- as tall as the page needs, up to what the screen has
       local top = HEAD + TOOLS_H + 9 + D.pin.height + 6
@@ -9465,3 +9483,11 @@ do
     twin:Show(); twin:Raise(); drawTypes()
   end
 end
+
+---------------------------------------------------------------------------
+-- What the Looting files use (rev 54: Looting.lua, LootWindows.lua, LootPage.lua, loaded after this one)
+---------------------------------------------------------------------------
+own.K = { cfg = cfg, G = G, copy = copy, clean = clean, combat = combat, TH = TH, itemData = itemData, slotInfo = slotInfo, questInfo = questInfo, pickup = pickup, numSlots = numSlots,
+  family = function(b) return CS.family(b) end, scan = scan, typeOf = CS.typeOf, typeName = CS.typeName, itemWindow = function(o) CS.itemWindow(o) end, cant = COL.cant, classItem = classItem, charKey = function() return S.BiBCharKey() end, qColor = qColor,
+  edgeLines = edgeLines, setEdge = setEdge, btns = btns, dimAll = dimAll, win = function() return win end,
+  loaded = function(name) return C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded(name) and true or false end }
