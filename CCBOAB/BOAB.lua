@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 48) end
+if S.ModuleRev then S:ModuleRev("BiB", 49) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -779,25 +779,60 @@ S.BiBSorts = SORTS
 -- item types (the game's item classes), default order
 local TYPES = {
   { id = 2, name = "Weapons" }, { id = 4, name = "Armour" }, { id = 0, name = "Consumables" }, { id = 12, name = "Quest items" },
-  { id = 7, name = "Trade goods" }, { id = 5, name = "Reagents" }, { id = 3, name = "Gems" }, { id = 8, name = "Item enhancements" },
+  { id = 7, name = "Trade goods" }, { id = "tools", name = "Profession tools" }, { id = 5, name = "Reagents" }, { id = 3, name = "Gems" }, { id = 8, name = "Item enhancements" },
   { id = 16, name = "Glyphs" }, { id = 9, name = "Recipes" }, { id = 1, name = "Bags" }, { id = 11, name = "Quivers & pouches" },
   { id = 6, name = "Ammo" }, { id = 15, name = "Miscellaneous" }, { id = 13, name = "Keys" }, { id = 17, name = "Battle pets" },
 }
 local TYPE_NAME = {}
 for _, t in ipairs(TYPES) do TYPE_NAME[t.id] = t.name end
 S.BiBTypes = TYPES
+-- Types of your own (rev 49, user 2026-12-26: "add option to make custom type ... allows you to add specific items to that
+-- type"): cfg().ownTypes = { { id = "t1", name, items = { [item] = name } }, ... }. And the tools of the professions, which
+-- the game counts as weapons, trade goods...: picks, knives, hammers, rods, poles (every fishing pole, by its kind).
+local NO_TYPES, typesOk, TYPE_OF = {}, setmetatable({}, { __mode = "k" }), {}
+local TOOLS = { [2901] = true, [7005] = true, [269716] = true, [5956] = true, [6219] = true, [10498] = true, [4471] = true, [6218] = true, [6339] = true,
+  [11130] = true, [11145] = true, [16207] = true, [9149] = true, [271965] = true, [280317] = true, [5060] = true, [15846] = true, [4598] = true }
+function CS.types()
+  local l = cfg().ownTypes
+  if type(l) ~= "table" then return NO_TYPES end
+  if not typesOk[l] then
+    typesOk[l] = true
+    for i = #l, 1, -1 do if type(l[i]) ~= "table" or type(l[i].id) ~= "string" then table.remove(l, i) end end
+    for _, t in ipairs(l) do t.name = type(t.name) == "string" and t.name or "Type"; t.items = type(t.items) == "table" and t.items or {} end
+  end
+  return l
+end
+function CS.typeById(id) for _, t in ipairs(CS.types()) do if t.id == id then return t end end end
+function CS.typeName(id) local t = CS.typeById(id); return t and t.name or TYPE_NAME[id] or tostring(id) end
+-- the type an item is sorted as
+function CS.typeOf(r)
+  local id = tonumber(r.id)
+  return id and TYPE_OF[id] or r.classID == 2 and r.subID == 20 and "tools" or r.classID or -1
+end
 -- your type order (sort by Type): class ids first to last
 function S.BiBTypeOrder()
   local c = cfg()
   local out, seen = {}, {}
-  for _, id in ipairs(type(c.typeOrder) == "table" and c.typeOrder or {}) do if TYPE_NAME[id] and not seen[id] then seen[id] = true; out[#out + 1] = id end end
-  for _, t in ipairs(TYPES) do if not seen[t.id] then out[#out + 1] = t.id end end
+  for _, id in ipairs(type(c.typeOrder) == "table" and c.typeOrder or {}) do if (TYPE_NAME[id] or CS.typeById(id)) and not seen[id] then seen[id] = true; out[#out + 1] = id end end
+  for _, t in ipairs(TYPES) do
+    if not seen[t.id] then
+      local at = #out + 1
+      if t.id == "tools" then for i, id in ipairs(out) do if id == 7 then at = i + 1 end end end      -- (new in rev 49: under Trade goods)
+      table.insert(out, at, t.id)
+    end
+  end
+  -- your own ones that have no place yet: at the top
+  local n = 0
+  for _, t in ipairs(CS.types()) do if not seen[t.id] then n = n + 1; table.insert(out, n, t.id) end end
   return out
 end
 local TYPE_RANK = {}
 local function rebuildTypeRank()
   wipe(TYPE_RANK)
   for i, id in ipairs(S.BiBTypeOrder()) do TYPE_RANK[id] = i end
+  wipe(TYPE_OF)
+  for id in pairs(TOOLS) do TYPE_OF[id] = "tools" end
+  for _, t in ipairs(CS.types()) do for id in pairs(t.items) do TYPE_OF[id] = t.id end end
 end
 function S.BiBMoveType(id, how)
   local ord = S.BiBTypeOrder()
@@ -815,8 +850,9 @@ end
 local function atBottom(r)
   local b = cfg().typeBottom
   if type(b) ~= "table" or r.empty then return false end
-  if b[r.classID or -1] then return true end
-  if r.quest and b[12] then return true end
+  local t = CS.typeOf(r)
+  if b[t] then return true end
+  if r.quest and b[12] and not CS.typeById(t) then return true end
   return false
 end
 -- change the "Bottom" ticks and keep your own section order in step (rev 31): a section whose
@@ -856,7 +892,10 @@ local function seenAt(r)
   return (s and r.id and s[r.id]) or 0
 end
 local function primary(r, mode)
-  if mode == "type" then return (TYPE_RANK[r.classID or -1] or 50) * 1000 + (r.subID or 0) end
+  if mode == "type" then
+    local t = CS.typeOf(r)
+    return (TYPE_RANK[t] or 50) * 1000 + (t ~= r.classID and (r.classID or 0) * 25 or 0) + (r.subID or 0)      -- (a mixed type: kind by kind in it)
+  end
   if mode == "quality" then return -(r.quality or 0) end
   if mode == "name" then return (r.name or ""):lower() end
   if mode == "ilvl" then return -(r.ilvl or 0) end
@@ -921,19 +960,49 @@ function CS.arrange(whose, recs)
   for i, k in ipairs(p) do at[k] = i end
   for i, r in ipairs(recs) do r.pos = at[CS.placeKey(r)] or n + i end       -- (a new bag's slots: at the end)
 end
-function CS.sortSlots(whose, recs, c)
+-- group(r): the part of the window a slot is drawn in (a box, a bag...), for the items that keep their square
+function CS.sortSlots(whose, recs, c, group)
   if not whose then return end
   rebuildTypeRank()
-  local items, bottom, free, special = {}, {}, {}, {}
-  for _, r in ipairs(recs) do
-    local t = r.empty and ((r.family or 0) == 0 and free or special) or not r.empty and atBottom(r) and bottom or items
-    t[#t + 1] = r
-  end
+  local keep = type(cfg().sortKeep) == "table" and next(cfg().sortKeep) ~= nil and cfg().sortKeep or nil
   local function by(a, b) return less(a, b, c) end
   local out = {}
-  for _, l in ipairs({ items, free, special, bottom }) do                  -- (as sorting does it: "Bottom" kinds after the free slots)
-    table.sort(l, by)
-    for _, r in ipairs(l) do out[#out + 1] = CS.placeKey(r) end
+  local function sorted(l)
+    local items, bottom, free, special = {}, {}, {}, {}
+    for _, r in ipairs(l) do
+      local t = r.empty and ((r.family or 0) == 0 and free or special) or not r.empty and atBottom(r) and bottom or items
+      t[#t + 1] = r
+    end
+    local all = {}
+    for _, p in ipairs({ items, free, special, bottom }) do                -- (as sorting does it: "Bottom" kinds after the free slots)
+      table.sort(p, by)
+      for _, r in ipairs(p) do all[#all + 1] = r end
+    end
+    return all
+  end
+  if not keep then for _, r in ipairs(sorted(recs)) do out[#out + 1] = CS.placeKey(r) end
+  else
+    -- where everything is now; the ones on the list stay on their square, the rest is sorted into the others
+    CS.arrange(whose, recs)
+    local now, PLAIN = {}, { plain = true }
+    for i, r in ipairs(recs) do now[i] = r end
+    table.sort(now, function(a, b) return less(a, b, PLAIN) end)
+    local parts, order = {}, {}
+    for _, r in ipairs(now) do
+      local g = group and group(r) or "main"
+      if not parts[g] then parts[g] = {}; order[#order + 1] = g end
+      table.insert(parts[g], r)
+    end
+    for _, g in ipairs(order) do
+      local rest = {}
+      for _, r in ipairs(parts[g]) do if r.empty or not keep[tonumber(r.id)] then rest[#rest + 1] = r end end
+      rest = sorted(rest)
+      local n = 0
+      for _, r in ipairs(parts[g]) do
+        if r.empty or not keep[tonumber(r.id)] then n = n + 1; r = rest[n] end
+        out[#out + 1] = CS.placeKey(r)
+      end
+    end
   end
   cfg().place = type(cfg().place) == "table" and cfg().place or {}
   cfg().place[whose] = out
@@ -3155,7 +3224,14 @@ end
 
 -- The sort button by the search box (rev 41, user 2026-12-25): one click sorts what you see (rev 48; it used to turn sorting on and off). It only changes what the window shows; nothing is moved in your bags or bank.
 function S.BiBSortNow()
-  if cfg().noSort then CS.sortSlots(S.BiBCharKey and S.BiBCharKey(), (scan(true)), cfg()) end
+  local c = cfg()
+  if c.noSort then
+    local rb = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
+    CS.sortSlots(S.BiBCharKey and S.BiBCharKey(), (scan(true)), c, function(r)
+      local x = CS.boxFor(r)
+      return x and x.id or (c.reagentSplit and rb and r.bag == rb and "reagent") or c.split and "bag" .. r.bag or "main"
+    end)
+  end
   S:RefreshBiB(true)
 end
 function S.BiBSortButton(w, flip)
@@ -3753,7 +3829,6 @@ do
     head(p, "More sorting")
     tick(p, "Reverse the order", val("desc"), put("desc"))
     tick(p, "Keep items in place while open", val("hold"), put("hold"), "Items keep their spot until you close and open your bags again - nothing jumps around under your mouse.")
-    buttons(p, { { "Order of item types...", 160, function() S:ShowBiBTypeOrder() end, "Drag the kinds of items into your own order (when sorting by Type), and pick kinds to keep at the bottom." } })
   end
 
   local ROUND = HS.lists.round
@@ -3985,6 +4060,8 @@ do
     tick(p, function() return guild() and "Sorting in the guild bank" or "Sorting in the bank" end, function() return not view().noSort end, function(v) view().noSort = not v; bank() end, D.SORT_TIP, atBank)
     select(p, function() return view().like and "Sort by (like my bags)" or "Sort by" end, SORTS, how("sort"), mine("sort"), atBank)
     tick(p, "Sort button by the search box", val("sortButton"), put("sortButton", S.BiBOrderChanged), "A button in your bags and your bank that sorts what you see. It never moves your items.")
+    buttons(p, { { "Never move...", 110, function() CS.keepWindow() end, "The items the Sort button leaves where they are (with Sorting off)." },
+      { "Order of item types...", 160, function() S:ShowBiBTypeOrder() end, "Drag the kinds of items into your own order (when sorting by Type), pick kinds to keep at the bottom, and make types of your own." } })
   end
 
   -- the drawer itself --------------------------------------------------------------------------------
@@ -5457,7 +5534,10 @@ function S:RefreshBiBBank()
   if v.noSort then                       -- (the order the slots are drawn in, and the Sort button)
     local all, key = {}, "bank:" .. tostring(who)
     for _, l in ipairs({ list, empties or {} }) do for _, r in ipairs(l) do all[#all + 1] = r end end
-    if bankWin.sortNow then CS.sortSlots(key, all, setmetatable({ sort = how.sort, desc = how.desc }, { __index = c })) end
+    if bankWin.sortNow then CS.sortSlots(key, all, setmetatable({ sort = how.sort, desc = how.desc }, { __index = c }), function(r)
+      local bx = not r.empty and boxOf(r, boxes)
+      return (bx and "box" .. tostring(bx.id) or "main") .. (how.group == "bag" and "/bag" .. r.bag or "")      -- (boxes are drawn bag by bag then too)
+    end) end
     CS.arrange(key, all)
   end
   bankWin.sortNow = nil
@@ -6785,15 +6865,22 @@ do
   -- an order for something another character has (AltOrders) ---------------------------------------------
   -- AltOrders.Fetch{ item, n, name, class } -> true / false, why: that character mails it to the one you're on
   local function alt() local a = rawget(_G, "AltOrders"); return type(a) == "table" and a or nil end
+  -- how many of them aren't ordered yet
+  local function open(e)
+    local o = ordered[e.where .. "/" .. e.who .. "/" .. e.key]
+    return math.max(0, e.free - (o and o.n == e.n and o.got or 0)), o and o.n == e.n and o.got or 0      -- (another number there by now: it counts anew)
+  end
   function F.order(e, n)
     local a = alt()
     if not a or type(a.Fetch) ~= "function" then return end
-    n = math.max(1, math.min(e.free, math.floor(tonumber(n) or e.free)))
+    local left, got = open(e)
+    if left < 1 then return end
+    n = math.max(1, math.min(left, math.floor(tonumber(n) or left)))
     local r = bankStore().chars[e.who]
     local who = (S.Short and S.Short(e.who)) or e.who
     local ok, done, why = pcall(a.Fetch, { item = tonumber(e.r.id), n = n, name = who, class = r and r.class })
     if ok and done then
-      ordered[e.where .. "/" .. e.who .. "/" .. e.key] = e.n        -- (until that character has another number of them)
+      ordered[e.where .. "/" .. e.who .. "/" .. e.key] = { n = e.n, got = got + n }
       S:Print("Ordered: " .. n .. " x " .. e.name .. " from " .. who .. ".")
     else S:Print("AltOrders didn't take the order" .. (ok and type(why) == "string" and ": " .. why or "") .. ".") end
     F.refresh()
@@ -6903,11 +6990,14 @@ do
     if not a then return end
     if e.free == 0 then return "Order", nil, "It's soulbound, so it can't be mailed to you.", true end
     if type(a.Fetch) ~= "function" then return "Order", nil, "Your AltOrders can't take this kind of order yet. It needs its next update.", true end
-    if ordered[e.where .. "/" .. e.who .. "/" .. e.key] == e.n then return "Ordered", nil, "The order is in AltOrders: /ao", true end
+    local left, got = open(e)
+    local single = tonumber(e.r.maxStack) == 1               -- (what doesn't stack isn't asked about)
+    if left < 1 then return "Ordered", nil, "The order is in AltOrders: /ao", true end
     return "Order", function(shift)
-      if not shift then F.order(e) return end
-      C_Timer.After(0, function() UI:Prompt("How many " .. e.name .. "? (up to " .. e.free .. ")", tostring(e.free), function(t) if tonumber(t) and tonumber(t) >= 1 then F.order(e, t) end end) end)
-    end, "AltOrders tells this character to mail you " .. (e.free == 1 and "it" or "all " .. num(e.free)) .. "." .. (e.free > 1 and " Shift-click: choose how many." or "")
+      if shift or single or left == 1 then F.order(e) return end
+      C_Timer.After(0, function() UI:Prompt("How many " .. e.name .. "? (up to " .. left .. ")", tostring(left), function(t) if tonumber(t) and tonumber(t) >= 1 then F.order(e, t) end end) end)
+    end, (left == 1 and "AltOrders tells this character to mail it to you." or single and "AltOrders tells this character to mail you all " .. num(left) .. "." or "AltOrders tells this character to mail them to you. It asks how many. Shift-click: all " .. num(left) .. " at once.")
+      .. (got > 0 and " " .. num(got) .. " ordered already." or "")
   end
   local function newRow(i)
     local b = CreateFrame("Button", nil, box)
@@ -8033,82 +8123,249 @@ extrasSection()
 
 
 ---------------------------------------------------------------------------
--- Type order window: drag the types (or use the arrows), tick "Bottom" to keep
--- a type at the bottom of the bag
+-- A small window with a list of items: drag them in from your bags, x takes one off (rev 49). For your own item types
+-- and for the items the Sort button never moves.
+-- o = { title = fn, note = fn, items = fn -> { [id] = name }, add = fn(id, name), del = fn(id), buttons = { { text, w, fn }, ... } }
 ---------------------------------------------------------------------------
-local twin
-local ROWH = 24
-local function drawTypes()
-  if not twin then return end
-  local ord = S.BiBTypeOrder()
-  local g = TH().gold; twin.mark:SetColorTexture(g[1], g[2], g[3], 1)
-  local bot = type(cfg().typeBottom) == "table" and cfg().typeBottom or {}
-  for i, id in ipairs(ord) do
-    local row = twin.rows[i]
-    row.id = id
-    row.n:SetText("|cff888888" .. i .. ".|r  " .. (TYPE_NAME[id] or id))
-    row.up:SetEnabled(i > 1); row.down:SetEnabled(i < #ord)
-    row.bot:SetChecked(bot[id] and true or false)
-    row.n:SetAlpha(bot[id] and 0.6 or 1)
+do
+  local w, o, offset, lines = nil, nil, 0, {}
+  local ROW, SHOW = 26, 10
+  local draw
+  local function held()
+    if not GetCursorInfo then return end
+    local kind, id, link = GetCursorInfo()
+    if kind ~= "item" or not tonumber(id) then return end
+    local name = type(link) == "string" and link:match("|h%[(.-)%]|h") or nil
+    if not name and GII then local ok, n = pcall(GII, id); name = ok and type(n) == "string" and n or nil end
+    return tonumber(id), name or ("Item " .. id)
   end
-  twin.note:SetText(cfg().noSort and cfg().sort == "type" and "|cff888888Used when you press Sort.|r" or cfg().sort == "type" and "|cff888888Sorting by type now.|r"
-    or "|cffffd100The order only applies when B.O.A.B. sorts by Type.|r  |cff888888\"Bottom\" always applies.|r")
+  CS.heldItem = held
+  local function drop()
+    local id, name = held()
+    if not id or not o then return end
+    if ClearCursor then ClearCursor() end                    -- (it goes back to its slot: it's only put on the list)
+    o.add(id, name); draw()
+  end
+  local function newRow(i)
+    local r = CreateFrame("Button", nil, w.box)
+    r:SetSize(290, ROW - 2); r:SetPoint("TOPLEFT", 4, -4 - (i - 1) * ROW)
+    r.bg = r:CreateTexture(nil, "BACKGROUND"); r.bg:SetAllPoints(); r.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0.07)
+    r.icon = r:CreateTexture(nil, "ARTWORK"); r.icon:SetSize(20, 20); r.icon:SetPoint("LEFT", 3, 0); r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.n = UI:Text(r, "", "normal"); r.n:SetPoint("LEFT", 30, 0); r.n:SetPoint("RIGHT", -30, 0); r.n:SetWordWrap(false)
+    r.x = UI:Button(r, "x", 22, 18, function() if r.id then o.del(r.id); draw() end end, "Take it off the list"); r.x:SetPoint("RIGHT", -3, 0)
+    r:SetScript("OnReceiveDrag", drop); r:SetScript("OnClick", drop)
+    r:SetScript("OnEnter", function(self)
+      if not self.id then return end
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. self.id); GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    w.rows[i] = r
+    return r
+  end
+  function draw()
+    if not w or not o or not w:IsShown() then return end
+    w.title:SetText(o.title()); w.note:SetText(o.note())
+    lines = {}
+    for id, name in pairs(o.items()) do lines[#lines + 1] = { id = id, name = type(name) == "string" and name or "Item " .. id } end
+    table.sort(lines, function(a, b) if a.name ~= b.name then return a.name < b.name end return a.id < b.id end)
+    offset = math.max(0, math.min(offset, #lines - SHOW))
+    for i = 1, SHOW do
+      local l = lines[i + offset]
+      local r = l and (w.rows[i] or newRow(i)) or w.rows[i]
+      if r then
+        r.id = l and l.id; r:SetShown(l ~= nil)
+        if l then
+          local icon = C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(l.id) or GetItemIcon and GetItemIcon(l.id)
+          r.icon:SetTexture(icon or QMARK); r.n:SetText(l.name)
+        end
+      end
+    end
+    w.empty:SetShown(#lines == 0)
+    w.count:SetText(#lines > SHOW and (offset + 1) .. " to " .. math.min(#lines, offset + SHOW) .. " of " .. #lines .. ", scroll for more" or "")
+    for i, b in ipairs(w.btns) do
+      local x = o.buttons and o.buttons[i]
+      b:SetShown(x ~= nil)
+      if x then b:SetText(x[1]) end
+    end
+  end
+  function CS.itemWindow(opts)
+    o, offset = opts, 0
+    if not w then
+      w = UI:Window("CC_BiBItemList", "", 330, 400)
+      w.rows, w.btns = {}, {}
+      w.title:SetWidth(270); w.title:SetWordWrap(false)
+      w.note = UI:Text(w, "", "small"); w.note:SetPoint("TOPLEFT", 16, -38); w.note:SetWidth(298)
+      w.box = CreateFrame("Button", nil, w); w.box:SetPoint("TOPLEFT", 16, -70); w.box:SetSize(298, SHOW * ROW + 8)
+      w.box.bg = w.box:CreateTexture(nil, "BACKGROUND", nil, -1); w.box.bg:SetAllPoints()
+      UI:Skin(w.box.bg, function(self, th) self:SetColorTexture(th.field[1], th.field[2], th.field[3], 0.6) end)
+      w.box:RegisterForClicks("LeftButtonUp")
+      w.box:SetScript("OnReceiveDrag", drop); w.box:SetScript("OnClick", drop)
+      w.box:EnableMouseWheel(true); w.box:SetScript("OnMouseWheel", function(_, d) offset = offset - d * 3; draw() end)
+      w.empty = UI:Text(w.box, "Drag items here from your bags", "normal", "CENTER"); w.empty:SetPoint("CENTER"); w.empty:SetTextColor(0.6, 0.6, 0.6)
+      w.count = UI:Text(w, "", "small"); w.count:SetPoint("TOPLEFT", w.box, "BOTTOMLEFT", 2, -4); w.count:SetTextColor(0.55, 0.55, 0.55)
+      for i = 1, 2 do
+        local b = UI:Button(w, "", 84, 22, function() local x = o.buttons and o.buttons[i]; if x then x[2]() end end)
+        b:SetPoint("BOTTOMLEFT", 16 + (i - 1) * 90, 14); w.btns[i] = b
+      end
+      local done = UI:Button(w, "Done", 60, 22, function() w:Hide() end); done:SetPoint("BOTTOMRIGHT", -16, 14)
+      w:HookScript("OnShow", function() draw() end)
+    end
+    if opts.beside and opts.beside:IsShown() then w:ClearAllPoints(); w:SetPoint("TOPLEFT", opts.beside, "TOPRIGHT", 8, 0) end
+    w:Show(); w:Raise(); draw()
+  end
+  function CS.itemWindowShut() if w then w:Hide() end end
+  CS.itemWindowDraw = function() draw() end
+
+  -- the items the Sort button leaves where they are (user 2026-12-26: "sort button white list so you can add items to be
+  -- never moved"): cfg().sortKeep = { [id] = name }, for all your characters like the rest of the sorting
+  function CS.keepWindow()
+    CS.itemWindow({ title = function() return "Sort never moves these" end,
+      note = function() return "|cff888888Drag items here from your bags. When you press Sort they stay on their square and the rest is sorted around them (with Sorting off).|r" end,
+      items = function() return type(cfg().sortKeep) == "table" and cfg().sortKeep or {} end,
+      add = function(id, name) cfg().sortKeep = type(cfg().sortKeep) == "table" and cfg().sortKeep or {}; cfg().sortKeep[id] = name end,
+      del = function(id) if type(cfg().sortKeep) == "table" then cfg().sortKeep[id] = nil end end })
+  end
 end
-function S:ShowBiBTypeOrder()
-  if not twin then
-    local n = #TYPES
-    twin = UI:Window("CC_BiBTypes", "Type order", 380, n * ROWH + 150)
-    twin.note = UI:Text(twin, "", "small"); twin.note:SetPoint("TOPLEFT", 18, -40); twin.note:SetWidth(344)
-    local hint = UI:Text(twin, "|cff888888Drag a row to move it.  Bottom = last in its section (hover a tick box for more).|r", "small")
-    hint:SetPoint("TOPLEFT", 18, -56); hint:SetWidth(344)
-    twin.list = CreateFrame("Frame", nil, twin); twin.list:SetPoint("TOPLEFT", 14, -86); twin.list:SetSize(352, n * ROWH)
-    twin.mark = twin.list:CreateTexture(nil, "OVERLAY"); twin.mark:SetHeight(2); twin.mark:SetColorTexture(1, 0.82, 0, 1); twin.mark:Hide()
-    twin.rows = {}
-    local function slotAtCursor()
-      local _, cy = GetCursorPosition()
-      cy = cy / (twin.list:GetEffectiveScale() or 1)
-      local top = twin.list:GetTop() or 0
-      return math.max(1, math.min(n + 1, math.floor((top - cy) / ROWH + 0.5) + 1))
-    end
-    for i = 1, n do
-      local row = CreateFrame("Button", nil, twin.list)
-      row:SetSize(352, ROWH - 2); row:SetPoint("TOPLEFT", 0, -(i - 1) * ROWH)
-      local bg = row:CreateTexture(nil, "BACKGROUND"); bg:SetAllPoints(); bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0.07)
-      row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-      row.grip = UI:Text(row, "|cff777777::|r", "normal"); row.grip:SetPoint("LEFT", 6, 0)
-      row.n = UI:Text(row, "", "normal"); row.n:SetPoint("LEFT", 22, 0); row.n:SetWidth(150)
-      row.up = UI:Button(row, "^", 24, 18, function() S.BiBMoveType(row.id, -1); drawTypes() end, "Move up"); row.up:SetPoint("LEFT", 178, 0)
-      row.down = UI:Button(row, "v", 24, 18, function() S.BiBMoveType(row.id, 1); drawTypes() end, "Move down"); row.down:SetPoint("LEFT", row.up, "RIGHT", 2, 0)
-      row.bot = UI:Check(row, "Bottom", false, function(v) S.BiBSetTypeBottom(row.id, v); drawTypes() end,
-        "These go last in their section. When every type of a section is ticked, the section moves under the free slots (see Section order).")
-      row.bot:SetPoint("LEFT", row.down, "RIGHT", 10, 0)
-      row:RegisterForDrag("LeftButton")
-      row:SetScript("OnDragStart", function(self)
-        twin.dragging = self; self:SetAlpha(0.5)
-        twin.list:SetScript("OnUpdate", function()
-          local at = slotAtCursor()
-          twin.mark:ClearAllPoints(); twin.mark:SetPoint("TOPLEFT", 0, -(at - 1) * ROWH + 1); twin.mark:SetPoint("TOPRIGHT", 0, -(at - 1) * ROWH + 1); twin.mark:Show()
-        end)
-      end)
-      row:SetScript("OnDragStop", function(self)
-        self:SetAlpha(1); twin.list:SetScript("OnUpdate", nil); twin.mark:Hide()
-        if twin.dragging ~= self then return end
-        twin.dragging = nil
-        local at = slotAtCursor()
-        local from = i
-        if at > from then at = at - 1 end
-        if at ~= from then S.BiBMoveType(self.id, { at }) end
-        drawTypes()
-      end)
-      twin.rows[i] = row
-    end
-    local byType = UI:Button(twin, "Sort by type", 100, 22, function() cfg().sort, cfg().noSort = "type", false; S.BiBOrderChanged(); drawTypes() end, "Switch B.O.A.B. to sorting by type.")
-    byType:SetPoint("BOTTOMLEFT", 16, 16)
-    local reset = UI:Button(twin, "Default order", 106, 22, function() cfg().typeOrder = nil; S.BiBBottomChange(function() cfg().typeBottom = nil end); rebuildTypeRank(); S.BiBOrderChanged(); drawTypes() end,
-      "Back to the normal order, nothing kept at the bottom.")
-    reset:SetPoint("LEFT", byType, "RIGHT", 6, 0)
-    local done = UI:Button(twin, "Done", 60, 22, function() twin:Hide() end); done:SetPoint("BOTTOMRIGHT", -16, 16)
-    twin:HookScript("OnShow", drawTypes)
+
+---------------------------------------------------------------------------
+-- Type order window: drag the types (or use the arrows), tick "Bottom" to keep a type at the bottom of the bag,
+-- make types of your own and fill them with the items you want (rev 49)
+---------------------------------------------------------------------------
+do
+  local twin
+  local ROWH, SHOW, MAX = 24, 18, 20
+  local drawTypes
+  local function changed() rebuildTypeRank(); S.BiBOrderChanged(); drawTypes() end
+  local function trim(t) return (tostring(t or ""):gsub("|", ""):gsub("^%s+", ""):gsub("%s+$", ""):sub(1, 30)) end
+  local function edit(t)
+    CS.itemWindow({ beside = twin, title = function() return t.name end,
+      note = function() return "|cff888888Drag items here from your bags. They leave their usual type and are sorted as \"" .. t.name .. "\".|r" end,
+      items = function() return t.items end,
+      add = function(id, name)
+        for _, x in ipairs(CS.types()) do x.items[id] = nil end           -- (an item is in one type at most)
+        t.items[id] = name; changed()
+      end,
+      del = function(id) t.items[id] = nil; changed() end,
+      buttons = { { "Rename...", function() C_Timer.After(0, function() UI:Prompt("Name for this type:", t.name, function(v)
+          v = trim(v); if v ~= "" then t.name = v; changed(); CS.itemWindowDraw() end
+        end) end) end },
+        { "Delete...", function() C_Timer.After(0, function() UI:Confirm("Delete the type " .. t.name .. "?\nIts items go back to their usual types.", function()
+          for i, x in ipairs(CS.types()) do if x == t then table.remove(CS.types(), i) break end end
+          if type(cfg().typeBottom) == "table" then cfg().typeBottom[t.id] = nil end
+          CS.itemWindowShut(); changed()
+        end, "Delete") end) end } } })
   end
-  twin:Show(); twin:Raise(); drawTypes()
+  local function create()
+    if #CS.types() >= MAX then S:Print("That's " .. MAX .. " types of your own already. Delete one first.") return end
+    UI:Prompt("Name your new type:", "", function(v)
+      v = trim(v)
+      if v == "" then return end
+      local c = cfg()
+      c.ownTypes = type(c.ownTypes) == "table" and c.ownTypes or {}
+      c.ownTypeNext = (tonumber(c.ownTypeNext) or 0) + 1
+      local t = { id = "t" .. c.ownTypeNext, name = v, items = {} }
+      c.ownTypes[#c.ownTypes + 1] = t
+      changed(); edit(t)
+    end)
+  end
+  local function rowFor(i)
+    local row = twin.rows[i]
+    if row then return row end
+    row = CreateFrame("Button", nil, twin.list)
+    row:SetSize(352, ROWH - 2); row:SetPoint("TOPLEFT", 0, -(i - 1) * ROWH)
+    local bg = row:CreateTexture(nil, "BACKGROUND"); bg:SetAllPoints(); bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.04 or 0.07)
+    row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    row.grip = UI:Text(row, "|cff777777::|r", "normal"); row.grip:SetPoint("LEFT", 6, 0)
+    row.n = UI:Text(row, "", "normal"); row.n:SetPoint("LEFT", 22, 0); row.n:SetWidth(150); row.n:SetWordWrap(false)
+    row.up = UI:Button(row, "^", 24, 18, function() S.BiBMoveType(row.id, -1); drawTypes() end, "Move up"); row.up:SetPoint("LEFT", 178, 0)
+    row.down = UI:Button(row, "v", 24, 18, function() S.BiBMoveType(row.id, 1); drawTypes() end, "Move down"); row.down:SetPoint("LEFT", row.up, "RIGHT", 2, 0)
+    row.bot = UI:Check(row, "Bottom", false, function(v) S.BiBSetTypeBottom(row.id, v); drawTypes() end,
+      "These go last in their section. When every type of a section is ticked, the section moves under the free slots (see Section order).")
+    row.bot:SetPoint("LEFT", row.down, "RIGHT", 4, 0)
+    row.edit = UI:Button(row, "Items", 40, 18, function() if row.own1 then edit(row.own1) end end, "Add items to this type, rename or delete it"); row.edit:SetPoint("RIGHT", -2, 0); row.edit:SetFrameLevel(row.bot:GetFrameLevel() + 2)
+    -- an item dropped on a type of your own goes in it
+    local function drop()
+      if not row.own1 then return end
+      local id, name = CS.heldItem()
+      if not id then return end
+      if ClearCursor then ClearCursor() end
+      for _, x in ipairs(CS.types()) do x.items[id] = nil end
+      row.own1.items[id] = name; changed(); CS.itemWindowDraw()
+    end
+    row:RegisterForClicks("LeftButtonUp")
+    row:SetScript("OnReceiveDrag", drop); row:SetScript("OnClick", drop)
+    row:RegisterForDrag("LeftButton")
+    row:SetScript("OnDragStart", function(self)
+      twin.dragging = self; self:SetAlpha(0.5)
+      twin.list:SetScript("OnUpdate", function()
+        local at = twin.slotAtCursor()
+        twin.mark:ClearAllPoints(); twin.mark:SetPoint("TOPLEFT", 0, -(at - 1) * ROWH + 1); twin.mark:SetPoint("TOPRIGHT", 0, -(at - 1) * ROWH + 1); twin.mark:Show()
+      end)
+    end)
+    row:SetScript("OnDragStop", function(self)
+      self:SetAlpha(1); twin.list:SetScript("OnUpdate", nil); twin.mark:Hide()
+      if twin.dragging ~= self then return end
+      twin.dragging = nil
+      local at = twin.slotAtCursor()
+      if at > i then at = at - 1 end
+      if at ~= i then S.BiBMoveType(self.id, { at }) end
+      drawTypes()
+    end)
+    twin.rows[i] = row
+    return row
+  end
+  function drawTypes()
+    if not twin then return end
+    local ord = S.BiBTypeOrder()
+    twin.n = #ord
+    local g = TH().gold; twin.mark:SetColorTexture(g[1], g[2], g[3], 1)
+    local bot = type(cfg().typeBottom) == "table" and cfg().typeBottom or {}
+    for i, id in ipairs(ord) do
+      local row = rowFor(i)
+      row.id, row.own1 = id, CS.typeById(id)
+      row.n:SetText("|cff888888" .. i .. ".|r  " .. CS.typeName(id))
+      row.up:SetEnabled(i > 1); row.down:SetEnabled(i < #ord)
+      row.bot:SetChecked(bot[id] and true or false)
+      row.n:SetAlpha(bot[id] and 0.6 or 1)
+      row.edit:SetShown(row.own1 ~= nil)
+      row:Show()
+    end
+    for i = #ord + 1, #twin.rows do twin.rows[i]:Hide() end
+    local vis = math.min(SHOW, #ord)
+    twin.list:SetHeight(#ord * ROWH); twin.scroll:SetHeight(vis * ROWH); twin:SetHeight(vis * ROWH + 176)
+    twin.max = (#ord - vis) * ROWH
+    twin.scroll:SetVerticalScroll(math.max(0, math.min(twin.max, twin.scroll:GetVerticalScroll() or 0)))
+    twin.note:SetText(cfg().noSort and cfg().sort == "type" and "|cff888888Used when you press Sort.|r" or cfg().sort == "type" and "|cff888888Sorting by type now.|r"
+      or "|cffffd100The order only applies when B.O.A.B. sorts by Type.|r  |cff888888\"Bottom\" always applies.|r")
+  end
+  function S:ShowBiBTypeOrder()
+    if not twin then
+      twin = UI:Window("CC_BiBTypes", "Type order", 380, 600)
+      twin.note = UI:Text(twin, "", "small"); twin.note:SetPoint("TOPLEFT", 18, -40); twin.note:SetWidth(344)
+      local hint = UI:Text(twin, "|cff888888Drag a row to move it.  Bottom = last in its section (hover a tick box for more).|r", "small")
+      hint:SetPoint("TOPLEFT", 18, -56); hint:SetWidth(344)
+      twin.scroll = CreateFrame("ScrollFrame", nil, twin); twin.scroll:SetPoint("TOPLEFT", 14, -86); twin.scroll:SetSize(352, SHOW * ROWH)
+      twin.list = CreateFrame("Frame", nil, twin.scroll); twin.list:SetSize(352, SHOW * ROWH); twin.scroll:SetScrollChild(twin.list)
+      twin.scroll:EnableMouseWheel(true)
+      twin.scroll:SetScript("OnMouseWheel", function(self, d) self:SetVerticalScroll(math.max(0, math.min(twin.max or 0, (self:GetVerticalScroll() or 0) - d * ROWH * 2))) end)
+      twin.mark = twin.list:CreateTexture(nil, "OVERLAY"); twin.mark:SetHeight(2); twin.mark:SetColorTexture(1, 0.82, 0, 1); twin.mark:Hide()
+      twin.rows = {}
+      function twin.slotAtCursor()
+        local _, cy = GetCursorPosition()
+        cy = cy / (twin.list:GetEffectiveScale() or 1)
+        local top = twin.list:GetTop() or 0
+        return math.max(1, math.min(twin.n + 1, math.floor((top - cy) / ROWH + 0.5) + 1))
+      end
+      local new = UI:Button(twin, "New type...", 100, 22, create, "Make a type of your own, give it a name and add the items you want in it.")
+      new:SetPoint("BOTTOMLEFT", 16, 44)
+      local byType = UI:Button(twin, "Sort by type", 100, 22, function() cfg().sort, cfg().noSort = "type", false; S.BiBOrderChanged(); drawTypes() end, "Switch B.O.A.B. to sorting by type.")
+      byType:SetPoint("BOTTOMLEFT", 16, 16)
+      local reset = UI:Button(twin, "Default order", 106, 22, function() cfg().typeOrder = nil; S.BiBBottomChange(function() cfg().typeBottom = nil end); changed() end,
+        "Back to the normal order, nothing kept at the bottom. Your own types stay.")
+      reset:SetPoint("LEFT", byType, "RIGHT", 6, 0)
+      local done = UI:Button(twin, "Done", 60, 22, function() twin:Hide() end); done:SetPoint("BOTTOMRIGHT", -16, 16)
+      twin:HookScript("OnShow", function() drawTypes() end)
+    end
+    twin:Show(); twin:Raise(); drawTypes()
+  end
 end
