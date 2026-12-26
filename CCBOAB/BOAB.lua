@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 50) end
+if S.ModuleRev then S:ModuleRev("BiB", 51) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -2914,11 +2914,19 @@ local function layout()
     local hdrH = s.bagbox and ((c.headers or CS.opened[s.custom.id]) and HDR_H or 0) or baseH
     local wide = math.max(size, bw * cell - sp)
     local tall = hdrH + math.max(1, math.ceil(#s.items / bw)) * cell - sp
+    -- a dial you put here (rev 51): the name beside or under it, the slots round it
+    local nameX, nameW, pushed, at = x0, wide, 0, nil
+    if CS.hit(x0, y0, wide, tall) then
+      if hdrH > 0 and s.name ~= "" then nameX, nameW, pushed = CS.nameRoom(x0, y0, wide, hdrH, sp) end
+      y0 = y0 + pushed
+      at = CS.around(x0, y0 + hdrH, bw, math.max(1, #s.items), cell, size)
+      tall = at[#at][2] + size - y0
+    end
     if hdrH > 0 and s.name ~= "" then
       nh = nh + 1
       local h = header(nh)
-      h:ClearAllPoints(); h:SetPoint("TOPLEFT", win.content, "TOPLEFT", x0, -y0)
-      h:SetWidth(math.max(size, bw * cell - sp))
+      h:ClearAllPoints(); h:SetPoint("TOPLEFT", win.content, "TOPLEFT", nameX, -y0)
+      h:SetWidth(nameW)
       local ef = euiFont()
       if ef then pcall(h.SetFont, h, ef, 11, "") else h:SetFontObject(UI.fSmall) end
       h:SetText(s.name); h:SetTextColor(UI.C(s.color or TH().gold)); h:Show()
@@ -2926,19 +2934,21 @@ local function layout()
         h:SetAlpha(win.nameAlpha[s.id] or 0)
         win.names[#win.names + 1] = { fs = h, id = s.id, x = x0, y = y0, w = wide, h = tall }
       else h:SetAlpha(1) end
-      if s.bagbox then CS.strip(s, h, x0, y0, wide, c.headerFade) end
+      if s.bagbox then CS.strip(s, h, nameX, y0, nameW, c.headerFade) end
     end
     for i, r in ipairs(s.items) do
       local col, row = (i - 1) % bw, math.floor((i - 1) / bw)
+      local bx, by = x0 + col * cell, y0 + hdrH + row * cell
+      if at then bx, by = at[i][1], at[i][2] end
       local b
       if r.onBar then
         b = HS.twin(r.bag, r.slot)
-        if not b then HS.ghost(r, x0 + col * cell, y0 + hdrH + row * cell, size) end
+        if not b then HS.ghost(r, bx, by, size) end
       else b = getButton(r.bag, r.slot) end
       if b then
         b:SetSize(size, size)
         b:ClearAllPoints()
-        b:SetPoint("TOPLEFT", win.content, "TOPLEFT", x0 + col * cell, -(y0 + hdrH + row * cell))
+        b:SetPoint("TOPLEFT", win.content, "TOPLEFT", bx, -by)
         b:Show()
         paint(b, r, c)
         placed[r.bag .. ":" .. r.slot] = true
@@ -2948,13 +2958,14 @@ local function layout()
       -- free slots that joined it stay reachable: only the name and the items take a dropped item
       local n = #s.items
       for i, x in ipairs(s.items) do if x.empty then n = i - 1 break end end
-      if n == #s.items then CS.zone(s.custom, x0, y0, wide, tall)
+      if at then CS.zonesAround(s.custom, at, n, size, cell, hdrH > 0 and nameX or nil, y0, nameW, hdrH)
+      elseif n == #s.items then CS.zone(s.custom, x0, y0, wide, tall)
       elseif n == 0 then CS.zone(s.custom, x0, y0, wide, math.max(8, hdrH))
       elseif n < bw then CS.zone(s.custom, x0, y0, n * cell - sp, hdrH + size)
       else CS.zone(s.custom, x0, y0, wide, hdrH + math.floor(n / bw) * cell - sp) end
     end
-    if #s.items == 0 and not s.bagbox then CS.hole(s.custom, x0, y0 + hdrH, size) end
-    return tall
+    if #s.items == 0 and not s.bagbox then CS.hole(s.custom, at and at[1][1] or x0, at and at[1][2] or y0 + hdrH, size) end
+    return tall + pushed
   end
   -- the reagent bag gets its own bordered box at the bottom
   local reagent
@@ -2968,7 +2979,7 @@ local function layout()
   end
   win.classBox:Hide()
   local function boxed(s, y0)
-    if s.card then return CS.card(s, y0, fullW + 10) end
+    if s.card then return CS.card(s, y0, fullW + 10, sp) end
     local inset = 5
     local h = place(s, 0, y0 + inset, cols)
     local box, col = s.custom and CS.frame(edgeLines) or win.classBox, s.color or TH().gold
@@ -2982,6 +2993,7 @@ local function layout()
   end
   -- the big home tile (rev 32): the first section goes beside it when at least 3 slots fit there
   local tileW, tileH = HS.tile(size, cell, sp)
+  CS.putDials(cols, cell, sp, tileW, tileH)
   local besideX = tileW > 0 and tileW + math.max(c.gap, sp + 4) or 0
   local beside = tileW > 0 and math.floor((fullW - besideX + sp) / cell) or 0
   if tileW > 0 and (beside < 3 or not secs[1] or secs[1].box) then
@@ -3000,6 +3012,13 @@ local function layout()
       local bw = math.min(si == 1 and beside > 0 and beside or cols, math.max(#s.items, s.bagbox and 6 or hdrH > 0 and 2 or 1))
       local wpx = bw * cell - sp
       if x > 0 and x + wpx > fullW + 0.5 then y = y + shelfH + c.gap; x = 0; shelfH = 0 end
+      -- a dial in the way: past it, on the next row, or (too wide for both) round it
+      if CS.obs[1] then
+        local top = (s.bagbox and ((c.headers or CS.opened[s.custom.id]) and HDR_H or 0) or baseH) + math.ceil(math.max(1, #s.items) / bw) * cell - sp
+        local to = CS.beside(x, y, wpx, top, fullW, math.max(c.gap, sp + 4))
+        if not to and x > 0 then y = y + shelfH + c.gap; shelfH = 0; to = CS.beside(0, y, wpx, top, fullW, math.max(c.gap, sp + 4)); x = 0 end
+        if to then x = to else bw = cols; wpx = fullW end
+      end
       local h = place(s, x, y, bw)
       shelfH = math.max(shelfH, h)
       x = x + wpx + math.max(c.gap, sp + 4)
@@ -3016,7 +3035,7 @@ local function layout()
     end
   end
   if #secs == 0 and not reagent then y = math.max(20, tileH) end
-  win.emptyText:SetShown(#secs == 0 and not reagent and tileW == 0)
+  win.emptyText:SetShown(#secs == 0 and not reagent and tileW == 0 and not CS.obs[1])
   if not win.reagentBox then
     win.reagentBox = CreateFrame("Frame", nil, win.content)
     edgeLines(win.reagentBox)
@@ -3043,6 +3062,7 @@ local function layout()
   top = top + HS.bar(top, fullW)
   HS.title()
   local foot = FOOT + HS.foot()
+  y = CS.settleDials(y, W and (H or 0) - (top + c.pad + foot) or 0, cell, sp)
   -- a window you made very short still shows one row of items
   local minH = top + c.pad + foot + hdrH + size
   if W then H = math.max(H or 0, minH) end
@@ -3083,6 +3103,7 @@ end
 function S:RefreshBiB(full)
   if not win or not win:IsShown() then layoutDirty = true return end
   if HS.busy() then layoutDirty = true return end          -- a click on the hearthstone is under way
+  if CS.moving then layoutDirty = true return end          -- a dial is on the mouse
   local c = cfg()
   if not full and (combat() or c.hold) and win.slotSig == slotSig() and repaint() then
     -- up to date; the order is sorted out the next time the window opens (or after the fight)
@@ -4022,6 +4043,9 @@ do
       local x = bagBox()
       if x then x.look = v ~= "slots" and v or nil; CS.opened[x.id] = nil; bags() end
     end, bagBox)
+    local function dial() return bagBox() and CS.look(bagBox()) == "dial" end
+    note(p, "In your bag window: drag the dial to put it anywhere you like, drag its corner to resize it.", 32, function() return dial() and not CS.spotOf(bagBox()) end)
+    buttons(p, { { "Usual place and size", 170, function() if bagBox() then bagBox().at, bagBox().big = nil, nil; S.BiBOrderChanged(); D.refresh() end end, "You moved or resized this dial. This puts it back among your sections." } }, function() return dial() and CS.spotOf(bagBox()) ~= nil end)
     for _, t in ipairs(CS.TICKS) do
       tick(p, t[2], function() return bagBox() and CS.isOn(bagBox(), t) end, function(v) if bagBox() then CS.setOn(bagBox(), t, v) end end, t[3], function() return bagBox() and CS.canTick(bagBox(), t) end)
     end
@@ -6440,7 +6464,7 @@ do
   local GREEN, RED, GREY = { 0.5, 0.88, 0.35 }, { 1, 0.36, 0.3 }, { 0.6, 0.6, 0.6 }
   CS.LOOKS = { { value = "slots", text = "Every slot", w = 74, tip = "The bag's slots, free ones too." },
     { value = "line", text = "One line", w = 66, tip = "How many you have, and a gauge with a piece for each slot." },
-    { value = "dial", text = "Dial", w = 46, tip = "A ring that fills up. Several of them sit side by side." },
+    { value = "dial", text = "Dial", w = 46, tip = "A ring that fills up. Drag it to put it anywhere in your bag, and its corner to resize it. Until you do, several of them sit side by side." },
     { value = "drawn", text = "Drawn", w = 56, tip = "An arrow, bullet or shard for every slot you have filled." } }
   CS.stat, CS.opened, CS.carded = {}, {}, {}
   local famOf = {}
@@ -6607,6 +6631,7 @@ do
   function CS.clear()
     wiped()
     for _, l in ipairs({ pool, strips, rights }) do for _, f in ipairs(l) do f:Hide() end end
+    for _, f in ipairs(pool) do f.grip:Hide() end                -- (a card can be another bag's next time)
     wipe(CS.carded); wipe(said); np, ns, nr = 0, 0, 0
   end
   -- an item dropped on a card goes in that bag: on a stack with room, or in a free slot
@@ -6647,6 +6672,7 @@ do
     if t.other > 0 and t.fam > 0 then GameTooltip:AddLine(num(t.other) .. " more in your other bags", 0.6, 0.6, 0.6) end
     if f.card then GameTooltip:AddLine("Click: show its slots. Drop an item here to put it in this bag.", 0.5, 0.9, 0.5, true)
     elseif CS.opened[x.id] then GameTooltip:AddLine("Click: back to how it was.", 0.5, 0.9, 0.5, true) end
+    if f.look == "dial" and f.card then GameTooltip:AddLine("Drag: put it anywhere in your bag. Drag its corner to resize it.", 0.5, 0.9, 0.5, true) end
     GameTooltip:AddLine("Right-click: settings", 0.5, 0.9, 0.5)
     GameTooltip:Show()
   end
@@ -6660,6 +6686,7 @@ do
   end
   local function click(f, btn)
     local x = f.x
+    if CS.moving or f.dragged and GetTime() - f.dragged < 0.2 then return end      -- (the end of a drag isn't a click)
     if btn == "RightButton" then CS.menu(f, x) return end
     if f.card then
       if dropIn(x) then return end
@@ -6711,6 +6738,26 @@ do
     f.big = UI:Text(f, "", "large"); f.name = UI:Text(f, "", "small"); f.state = UI:Text(f, "", "small", "RIGHT"); f.more = UI:Text(f, "", "small", "CENTER")
     for _, t in ipairs({ f.big, f.name, f.state, f.more }) do t:SetWordWrap(false) end
     f.bits = {}
+    f.back = f:CreateTexture(nil, "BACKGROUND", nil, -8); f.back:SetAllPoints()
+    f.fill:SetDrawLayer("BACKGROUND", -7)
+    f:SetScript("OnDragStart", function(self) CS.take(self) end)
+    f:SetScript("OnDragStop", function(self) CS.letGo(self) end)
+    f:HookScript("OnHide", function(self) CS.letGo(self) end)
+    -- a dial's corner: drag it to make it bigger or smaller
+    local g = CreateFrame("Button", nil, f); f.grip = g
+    g:SetSize(14, 14); g:SetPoint("BOTTOMRIGHT", -1, 1)
+    g:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    g:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    g:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    g:RegisterForDrag("LeftButton"); g:RegisterForClicks("LeftButtonUp", "RightButtonUp"); g:Hide()
+    g:SetScript("OnClick", function(_, b) click(f, b) end)            -- (not dragged: it's a piece of the card like any other)
+    g:SetScript("OnReceiveDrag", function() dropIn(f.x) end)
+    local function off() if CS.moving ~= f and not f:IsMouseOver() then g:Hide() end end
+    f:HookScript("OnEnter", function() if f.look == "dial" then g:Show() end end); f:HookScript("OnLeave", off)
+    g:SetScript("OnEnter", function() if CS.moving then return end; GameTooltip:SetOwner(g, "ANCHOR_RIGHT"); GameTooltip:AddLine("Drag to resize", 0.5, 0.9, 0.5); GameTooltip:Show() end)
+    g:SetScript("OnLeave", function() GameTooltip:Hide(); off() end)
+    g:SetScript("OnDragStart", function() CS.take(f, true) end)
+    g:SetScript("OnDragStop", function() CS.letGo(f) end)
     return f
   end
   local function bit(f, i)
@@ -6743,16 +6790,43 @@ do
   function draw.dial(f, t)
     local n = amount(t)
     local s, c = state(t)
-    for _, r in ipairs({ f.ring0, f.ring }) do r:SetPoint("TOP", 0, -6); r:SetSize(62, 62); r:Show() end
+    local text, o = colour(c) .. s .. "|r", f.h > 110 and others(t)
+    local x, y, d, side, small = 0, 6, 62, false, false                 -- (the ring: from the middle, from the top, how big)
+    if f.spot then
+      -- the size you gave it (rev 51): the lines under the ring, beside it, or (very small) just the number on it
+      local short = colour(c) .. s:gsub(" of ", "/"):gsub(" slots", "") .. "|r"
+      d = math.min(f.w - 14, f.h - 52)
+      if f.w - f.h >= 50 and d < f.h - 10 then side, d = true, f.h - 10
+      elseif d < 30 then small, d = true, math.min(f.w, f.h) - 4 end
+      y = side and 5 or small and (f.h - d) / 2 or 6 + (f.h - 52 - d) / 2
+      x = side and 5 or 0
+      local room = side and f.w - d - 18 or f.w - 6
+      f.name:SetText(text)
+      if (f.name:GetStringWidth() or 0) > room then text = short end
+      o = not small and f.h >= (side and 50 or 100) and others(t) or nil
+      if o then f.more:SetText(o); if (f.more:GetStringWidth() or 0) > room then o = "+" .. num(t.other) end end
+    end
+    for _, r in ipairs({ f.ring0, f.ring }) do if side then r:SetPoint("TOPLEFT", x, -y) else r:SetPoint("TOP", x, -y) end; r:SetSize(d, d); r:Show() end
     local i = t.full and 31 or t.used > 0 and math.max(1, math.min(30, math.floor(t.part * 31 + 0.5))) or 0
     f.ring:SetTexCoord((i % 8) / 8, (i % 8 + 1) / 8, math.floor(i / 8) / 4, (math.floor(i / 8) + 1) / 4)
     local col = fillColour(t)
     f.ring:SetVertexColor(col[1], col[2], col[3], 1)
-    f.icon:SetPoint("CENTER", f, "TOP", 0, -37); f.icon:SetSize(24, 24); f.icon:SetTexture(t.icon); f.icon:Show()
-    f.big:SetJustifyH("CENTER"); f.big:SetPoint("TOP", 0, -71); f.big:SetText(n); f.big:Show()
-    f.name:SetJustifyH("CENTER"); f.name:SetPoint("TOPLEFT", 3, -88); f.name:SetPoint("RIGHT", -3, 0); f.name:SetText(colour(c) .. s .. "|r"); f.name:Show()
-    local o = f.h > 110 and others(t)
-    f.more:SetPoint("TOPLEFT", 3, -102); f.more:SetPoint("RIGHT", -3, 0); f.more:SetText(o and "|cff999999" .. o .. "|r" or ""); f.more:Show()
+    f.icon:SetPoint("CENTER", f.ring, "CENTER", 0, 0); f.icon:SetSize(d * 24 / 62, d * 24 / 62); f.icon:SetTexture(t.icon); f.icon:Show()
+    if small then
+      f.more:SetJustifyH("CENTER"); f.more:SetPoint("BOTTOM", f.ring, "BOTTOM", 0, -1); f.more:SetText(n); f.more:SetTextColor(1, 1, 1); f.more:Show()
+      return
+    end
+    f.more:SetText(o and "|cff999999" .. o .. "|r" or ""); f.big:SetText(n); f.name:SetText(text)
+    if side then
+      local up = (o and 22 or 15)
+      for k, p in ipairs({ f.big, f.name, f.more }) do
+        p:SetJustifyH("LEFT"); p:SetPoint("TOPLEFT", f, "LEFT", d + 12, up - (k > 1 and 17 or 0) - (k > 2 and 14 or 0)); p:SetPoint("RIGHT", -3, 0); p:Show()
+      end
+      return
+    end
+    f.big:SetJustifyH("CENTER"); f.big:SetPoint("TOP", 0, -(y + d + 3)); f.big:Show()
+    f.name:SetJustifyH("CENTER"); f.name:SetPoint("TOPLEFT", 3, -(y + d + 20)); f.name:SetPoint("RIGHT", -3, 0); f.name:Show()
+    f.more:SetJustifyH("CENTER"); f.more:SetPoint("TOPLEFT", 3, -(y + d + 34)); f.more:SetPoint("RIGHT", -3, 0); f.more:Show()
   end
   -- drawn: they stand in the bag, one for every slot; the ones you're missing are outlines
   local function drawnSize(slots, W)
@@ -6788,43 +6862,322 @@ do
     local c = x.color
     if x.border then setEdge(f, c[1], c[2], c[3], 0.9) else setEdge(f) end
     f.fill:SetColorTexture(c[1], c[2], c[3], x.border and 0.08 or 0.04)
+    local bg = TH().bg
+    f.more:SetTextColor(1, 1, 1)
+    if f.look == "dial" then f:RegisterForDrag("LeftButton") else f:RegisterForDrag(); f.grip:Hide() end
+    f.back:SetColorTexture(bg[1], bg[2], bg[3], 1); f.back:SetShown(f.spot ~= nil)      -- (nothing shows through one you put somewhere)
+    f:SetFrameLevel(content():GetFrameLevel() + (f.spot and 12 or 1))
     draw[f.look](f, t)
+  end
+
+  -- A dial where you want it (rev 51, user 2026-12-26: "On dial mode for ammobox allow user to move box to where ever they
+  -- want in the bag on a grid"). x.at = { column, row, n }: squares of the slot grid from the top left, n = the higher, the
+  -- later you moved it (that one keeps its place when two want the same). The slots, names and boxes go round it: only the
+  -- picture of the bag changes, no item is moved. CS.obs = the dials in the way, in the content's own measure.
+  local grid
+  CS.obs = {}
+  function CS.spotOf(x)
+    local a = x.look == "dial" and x.at
+    if type(a) == "table" and tonumber(a[1]) and tonumber(a[2]) then return math.max(0, math.floor(a[1])), math.max(0, math.floor(a[2])), tonumber(a[3]) or 0 end
+  end
+  -- how many squares it takes: what you gave it (x.big = { across, down }), else enough for the ring and the lines under it
+  local TALL = 12
+  local function squares(x, cell, sp, cols)
+    local b = type(x.big) == "table" and tonumber(x.big[1]) and tonumber(x.big[2]) and x.big
+    if b then return math.min(cols, math.max(1, math.floor(b[1]))), math.min(TALL, math.max(1, math.floor(b[2]))) end
+    return math.min(cols, math.max(1, math.ceil((76 + sp) / cell))), math.max(1, math.ceil((114 + sp) / cell))
+  end
+  local function over(x, y, w, h, o) return x < o.x + o.w - 0.5 and x + w > o.x + 0.5 and y < o.y + o.h - 0.5 and y + h > o.y + 0.5 end
+  function CS.hit(x, y, w, h, list)
+    for _, o in ipairs(list or CS.obs) do if over(x, y, w, h, o) then return o end end
+  end
+  function CS.putDials(cols, cell, sp, tileW, tileH)
+    wipe(CS.obs)
+    CS.cell, CS.sp, CS.cols = cell, sp, cols
+    local l = CS.loose or {}
+    if not l[1] then return end
+    local room = 0
+    for _, x in ipairs(l) do local _, hc = squares(x, cell, sp, cols); room = room + hc end
+    local full = tileW > 0 and { { x = 0, y = 0, w = tileW + sp, h = tileH + sp } } or {}
+    table.sort(l, function(a, b) local _, _, i = CS.spotOf(a); local _, _, j = CS.spotOf(b); if i ~= j then return i > j end return a.id < b.id end)
+    for _, x in ipairs(l) do
+      local c0, r0 = CS.spotOf(x)
+      local wc, hc = squares(x, cell, sp, cols)
+      local w, h = wc * cell - sp, hc * cell - sp
+      c0, r0 = math.min(c0, cols - wc), math.min(r0, 400)
+      -- taken (or your window got narrower): the nearest free place
+      local bc, br, best
+      if not CS.hit(c0 * cell, r0 * cell, w, h, full) then bc, br = c0, r0
+      else
+        for rr = math.max(0, r0 - 12), r0 + room + 4 do for cc = 0, cols - wc do
+          local d = (cc - c0) ^ 2 + (rr - r0) ^ 2
+          if (not best or d < best) and not CS.hit(cc * cell, rr * cell, w, h, full) then best, bc, br = d, cc, rr end
+        end end
+      end
+      local o = { x = bc * cell, y = br * cell, w = w, h = h }
+      full[#full + 1] = o; CS.obs[#CS.obs + 1] = o
+      np = np + 1
+      local f = pool[np] or fresh()
+      pool[np], f.x, f.look, f.w, f.h, f.spot, o.f = f, x, "dial", w, h, o, f
+      f:SetSize(w, h); f:ClearAllPoints(); f:SetPoint("TOPLEFT", content(), "TOPLEFT", o.x, -o.y)
+      CS.carded[x.id] = f
+      fill(f); f:Show()
+    end
+  end
+  -- all the rest is laid out: one far below it comes up to the end (unless your window is that tall)
+  function CS.settleDials(y, body, cell, sp)
+    if not CS.obs[1] then return y end
+    local low, first = 0, nil
+    for _, o in ipairs(CS.obs) do
+      low = math.max(low, o.y + o.h)
+      if o.y >= y then first = math.min(first or o.y, o.y) end
+    end
+    if first and low > math.max(y, body) then
+      local up = math.min(first - math.ceil((y > 0 and y + sp or 0) / cell - 0.01) * cell, math.ceil((low - math.max(y, body)) / cell - 0.01) * cell)
+      -- (not onto one that stays)
+      local function free() for _, o in ipairs(CS.obs) do if o.y >= y then for _, p in ipairs(CS.obs) do if p.y < y and over(o.x, o.y - up, o.w, o.h, p) then return false end end end end return true end
+      while up > 0 and not free() do up = up - cell end
+      if up > 0 then
+        low = 0
+        for _, o in ipairs(CS.obs) do
+          if o.y >= y then o.y = o.y - up; o.f:ClearAllPoints(); o.f:SetPoint("TOPLEFT", content(), "TOPLEFT", o.x, -o.y) end
+          low = math.max(low, o.y + o.h)
+        end
+      end
+    end
+    return math.max(y, low)
+  end
+  -- n places for slots from x0, y0 down, bw to a row, that no dial covers
+  function CS.around(x0, y0, bw, n, cell, size)
+    local out = {}
+    for row = 0, 2000 do
+      for col = 0, bw - 1 do
+        local x, y = x0 + col * cell, y0 + row * cell
+        if not CS.hit(x, y, size, size) then
+          out[#out + 1] = { x, y }
+          if #out >= n then return out end
+        end
+      end
+    end
+    for i = #out + 1, n do out[i] = { x0, y0 } end
+    return out
+  end
+  -- room for a section's name: x, width, how far down it has to go
+  -- (enough: the first place this wide will do; least: narrower than this is no place)
+  function CS.nameRoom(x0, y0, wide, h, sp, enough, least)
+    enough, least = enough or 90, least or 60
+    local down = 0
+    for _ = 1, 50 do
+      local x, last = x0, nil
+      local best, bw = nil, 0
+      while x < x0 + wide do
+        local o = CS.hit(x, y0 + down, 1, h)
+        local to, on = x0 + wide, x0 + wide
+        if o then x = o.x + o.w + sp
+        else
+          for _, b in ipairs(CS.obs) do if b.x > x and b.x < to and over(b.x, y0 + down, 1, h, b) then to, on = b.x - sp, b.x + 1 end end
+          if to - x > bw and (not best or bw < enough) then best, bw = x, to - x end
+          x = on
+        end
+      end
+      if best and bw >= math.min(least, wide) then return best, bw, down end
+      last = CS.hit(x0, y0 + down, wide, h)
+      if not last then return x0, wide, down end
+      down = last.y + last.h + sp - y0
+    end
+    return x0, wide, 0
+  end
+  -- side by side: where a section this big fits on the row; nil: nowhere
+  function CS.beside(x, y, w, h, fullW, gap)
+    for _ = 1, 50 do
+      local o = CS.hit(x, y, w, h)
+      if not o then return x + w <= fullW + 0.5 and x or nil end
+      x = o.x + o.w + gap
+    end
+  end
+  -- places to drop an item on a section that goes round a dial: its name, and its items row by row
+  function CS.zonesAround(x, at, n, size, cell, nameX, nameY, nameW, nameH)
+    if nameX then CS.zone(x, nameX, nameY, nameW, nameH) elseif n == 0 then CS.zone(x, at[1][1], at[1][2], size, 8) end
+    local i = 1
+    while i <= n do
+      local j = i
+      while j < n and at[j + 1][2] == at[i][2] and at[j + 1][1] - at[j][1] < cell + 0.5 do j = j + 1 end
+      CS.zone(x, at[i][1], at[i][2], at[j][1] + size - at[i][1], size)
+      i = j + 1
+    end
+  end
+
+  -- dragging it: the squares show, and the one it lands on is lit
+  local function mouse()
+    local h, k = content(), content():GetEffectiveScale() or 1
+    local mx, my = GetCursorPosition()
+    return mx / k - (h:GetLeft() or 0), (h:GetTop() or 0) - my / k
+  end
+  local function body() local w = S.BiBBuild(); return math.max(content():GetHeight() or 0, (w.scroll:GetHeight() or 12) - 12), (w.scroll:GetHeight() or 12) - 12 end
+  local function squaresShown(f, least)
+    local cell, sp, cols = CS.cell, CS.sp, CS.cols
+    if not grid then
+      grid = CreateFrame("Frame", nil, content()); grid.l = {}
+      grid:SetPoint("TOPLEFT")
+      grid.to = CreateFrame("Frame", nil, grid); edgeLines(grid.to)
+      grid.to.fill = grid.to:CreateTexture(nil, "ARTWORK"); grid.to.fill:SetAllPoints()
+    end
+    local h = body()
+    local rows = math.max(least or 0, math.ceil((h + sp) / cell))
+    local g, n = TH().gold, 0
+    grid:SetFrameLevel(content():GetFrameLevel() + 40); grid.to:SetFrameLevel(content():GetFrameLevel() + 41)
+    grid:SetSize(cols * cell, rows * cell)
+    local function line(x, y, w, hh)
+      n = n + 1
+      local t = grid.l[n] or grid:CreateTexture(nil, "ARTWORK")
+      grid.l[n] = t
+      t:SetColorTexture(g[1], g[2], g[3], 0.35); t:ClearAllPoints(); t:SetPoint("TOPLEFT", x, -y); t:SetSize(w, hh); t:Show()
+    end
+    for i = 0, cols do line(i * cell - sp / 2, 0, 1, rows * cell - sp) end
+    for i = 0, rows do line(0, i * cell - sp / 2, cols * cell - sp, 1) end
+    for i = n + 1, #grid.l do grid.l[i]:Hide() end
+    grid.to:SetSize(f.w, f.h); setEdge(grid.to, g[1], g[2], g[3], 1); grid.to.fill:SetColorTexture(g[1], g[2], g[3], 0.25)
+    grid:Show()
+  end
+  local function follow(f, el)
+    if IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then CS.letGo(f) return end
+    -- near the top or bottom edge of a bag that scrolls
+    local w, _, cy = S.BiBBuild(), GetCursorPosition()
+    local k, top, bottom = w.scroll:GetEffectiveScale() or 1, w.scroll:GetTop(), w.scroll:GetBottom()
+    if (w.scrollMax or 0) > 0 and top and bottom then
+      local at = w.scroll:GetVerticalScroll() or 0
+      local by = (cy / k > top - 24 and -1 or cy / k < bottom + 24 and 1 or 0) * 400 * math.min(0.05, el or 0)
+      if by ~= 0 then w.scroll:SetVerticalScroll(math.max(0, math.min(w.scrollMax, at + by))) end
+    end
+    local mx, my = mouse()
+    local x, y = mx - f.ox, my - f.oy
+    if math.max(math.abs(mx - f.fromX), math.abs(my - f.fromY)) > CS.cell * 0.4 then f.far = true end
+    if f.sizing then
+      local c0, r0 = f.toC, f.toR
+      local wc = math.max(1, math.min(CS.cols - c0, math.floor((mx + f.ox - c0 * CS.cell + CS.sp) / CS.cell + 0.5)))
+      local hc = math.max(1, math.min(TALL, math.floor((my + f.oy - r0 * CS.cell + CS.sp) / CS.cell + 0.5)))
+      if f.sizing[1] ~= wc or f.sizing[2] ~= hc then
+        f.sizing[1], f.sizing[2] = wc, hc
+        f.w, f.h = wc * CS.cell - CS.sp, hc * CS.cell - CS.sp
+        f:SetSize(f.w, f.h); fill(f); f:SetFrameLevel(content():GetFrameLevel() + 45)
+        squaresShown(f, r0 + hc)
+      end
+      return
+    end
+    local wc, hc = squares(f.x, CS.cell, CS.sp, CS.cols)
+    local h, seen = body()
+    f.toC = math.max(0, math.min(CS.cols - wc, math.floor(x / CS.cell + 0.5)))
+    f.toR = math.max(0, math.min(math.max(math.ceil((h + CS.sp) / CS.cell), math.floor((seen + CS.sp) / CS.cell) - hc), math.floor(y / CS.cell + 0.5)))
+    f:ClearAllPoints(); f:SetPoint("TOPLEFT", content(), "TOPLEFT", x, -y)
+    grid.to:ClearAllPoints(); grid.to:SetPoint("TOPLEFT", grid, "TOPLEFT", f.toC * CS.cell, -f.toR * CS.cell)
+  end
+  function CS.take(f, sizing)
+    if f.look ~= "dial" or CS.moving or CursorHasItem and CursorHasItem() then return end
+    CS.moving = f
+    GameTooltip:Hide()
+    local wc, hc = squares(f.x, CS.cell, CS.sp, CS.cols)
+    local mx, my = mouse()
+    f.ox, f.oy = mx - ((f:GetLeft() or 0) - (content():GetLeft() or 0)), my - ((content():GetTop() or 0) - (f:GetTop() or 0))
+    local w, h = wc * CS.cell - CS.sp, hc * CS.cell - CS.sp
+    f.fromX, f.fromY, f.far = mx, my, false
+    if sizing then
+      -- (from the corner it's dragged by; one that stood in line gets the square it's nearest to)
+      f.toC = math.max(0, math.min(CS.cols - wc, math.floor((mx - f.ox) / CS.cell + 0.5)))
+      f.toR = math.max(0, math.floor((my - f.oy) / CS.cell + 0.5))
+      f.sizing = { wc, hc }
+      f:ClearAllPoints(); f:SetPoint("TOPLEFT", content(), "TOPLEFT", f.toC * CS.cell, -f.toR * CS.cell)
+      f.ox, f.oy = f.w - f.ox, f.h - f.oy
+    else f.ox, f.oy = f.ox / math.max(1, f.w) * w, f.oy / math.max(1, f.h) * h end
+    f.w, f.h, f.spot = w, h, f.spot or {}
+    f:SetSize(w, h); fill(f)
+    f:SetFrameLevel(content():GetFrameLevel() + 45); f:SetAlpha(0.85)
+    squaresShown(f)
+    if sizing then grid.to:Hide() else grid.to:Show() end
+    f:SetScript("OnUpdate", follow); follow(f)
+    if sizing then f.was = { f.sizing[1], f.sizing[2] } end
+  end
+  function CS.letGo(f)
+    if CS.moving ~= f then return end
+    CS.moving = nil
+    f.dragged = GetTime()
+    f:SetScript("OnUpdate", nil); f:SetAlpha(1)
+    grid:Hide()
+    local moved = f.far
+    if f.sizing then moved = f.sizing[1] ~= f.was[1] or f.sizing[2] ~= f.was[2] end
+    if f.toC and f:IsVisible() and not moved then
+      if not f.sizing then CS.open(f.x) end                    -- (the mouse only slipped a little: a click)
+    elseif f.toC and f:IsVisible() then
+      local n = 0
+      for _, x in ipairs(CS.list()) do local _, _, i = CS.spotOf(x); n = math.max(n, i or 0) end
+      f.x.at = { f.toC, f.toR, n + 1 }
+      if f.sizing then f.x.big = { f.sizing[1], f.sizing[2] } end
+    end
+    f.toC, f.toR, f.sizing = nil, nil, nil
+    S:RefreshBiB(true)
+    if S.BiBDrawer.open then S.BiBDrawer.refresh() end
   end
   -- the ones drawn as a card, out of the sections to lay out (dials next to each other share a row)
   function CS.asCards(secs, one)
     local out = {}
+    CS.loose = {}
     for _, s in ipairs(secs) do
       local look = s.bagbox and not one and not CS.opened[s.custom.id] and CS.look(s.custom) or "slots"
       if look ~= "slots" then
         s.card, s.box = look, true
         if not combat() then for _, r in ipairs(s.items) do if not r.onBar then getButton(r.bag, r.slot) end end end      -- (there for a click in a fight)
         local last = out[#out]
-        if look == "dial" and last and last.card == "dial" then last.cards[#last.cards + 1] = s.custom
+        if look == "dial" and CS.spotOf(s.custom) then CS.loose[#CS.loose + 1] = s.custom      -- (one you put somewhere yourself)
+        elseif look == "dial" and last and last.card == "dial" then last.cards[#last.cards + 1] = s.custom
         else s.cards = { s.custom }; out[#out + 1] = s end
       else out[#out + 1] = s end
     end
     return out
   end
-  function CS.card(s, y0, W)
-    local per, gap, w, h = 1, 6, W, 46
-    if s.card == "dial" then
-      per = math.max(1, math.min(3, math.floor((W + gap) / 104)))
-      w, h = (W - gap * (per - 1)) / per, 106
-      for _, x in ipairs(s.cards) do if CS.stat[x.id] and others(CS.stat[x.id]) then h = 120 end end
-    elseif s.card == "drawn" then
-      local _, _, gh = drawnSize(CS.stat[s.custom.id] and CS.stat[s.custom.id].slots or 1, W)
-      h = 26 + gh + 26
+  function CS.card(s, y0, W, sp)
+    local per, gap, w, h, tall = 1, 6, W, 46, nil
+    local function measure()
+      per, w, h = 1, W, 46
+      if s.card == "dial" then
+        per = math.max(1, math.min(3, math.floor((W + gap) / 104)))
+        w, h = (W - gap * (per - 1)) / per, 106
+        for _, x in ipairs(s.cards) do if CS.stat[x.id] and others(CS.stat[x.id]) then h = 120 end end
+      elseif s.card == "drawn" then
+        local _, _, gh = drawnSize(CS.stat[s.custom.id] and CS.stat[s.custom.id].slots or 1, W)
+        h = 26 + gh + 26
+      end
+      tall = math.ceil(#s.cards / per) * (h + gap) - gap
     end
+    measure()
+    -- a dial you put somewhere is in the way: in the widest room beside it, or under it
+    local left, down = -5, 0
+    if CS.hit(left, y0, W, tall) then
+      local all = W
+      for _ = 1, 4 do
+        local x1, w1, d1 = CS.nameRoom(-5, y0, all, tall, sp, all, s.card == "dial" and 98 or 180)
+        left, down = x1, d1
+        if w1 == W then break end
+        W = w1; measure()
+      end
+      if CS.hit(left, y0 + down, W, tall) then
+        left, down, W = -5, 0, all; measure()
+        for _ = 1, 50 do
+          local o = CS.hit(left, y0 + down, W, tall)
+          if not o then break end
+          down = o.y + o.h + sp - y0
+        end
+      end
+    end
+    y0 = y0 + down
     for i, x in ipairs(s.cards) do
       np = np + 1
       local f = pool[np] or fresh()
-      pool[np], f.x, f.look, f.w, f.h = f, x, s.card, w, h
+      pool[np], f.x, f.look, f.w, f.h, f.spot = f, x, s.card, w, h, nil
       f:SetSize(w, h); f:ClearAllPoints()
-      f:SetPoint("TOPLEFT", content(), "TOPLEFT", -5 + ((i - 1) % per) * (w + gap), -(y0 + math.floor((i - 1) / per) * (h + gap)))
+      f:SetPoint("TOPLEFT", content(), "TOPLEFT", left + ((i - 1) % per) * (w + gap), -(y0 + math.floor((i - 1) / per) * (h + gap)))
       CS.carded[x.id] = f
       fill(f); f:Show()
     end
-    return math.ceil(#s.cards / per) * (h + gap) - gap
+    return tall + down
   end
   -- a slot that has no button on the window because its box is a card
   function CS.hidden(r)
@@ -6834,7 +7187,7 @@ do
   end
   -- new numbers, same places
   function CS.redraw()
-    for _, f in pairs(CS.carded) do fill(f) end
+    for _, f in pairs(CS.carded) do if f ~= CS.moving then fill(f) end end
     for _, w in ipairs(said) do
       local t = CS.stat[w[2]]
       if t and w.room then fit(w[1], t, w.room) elseif t then w[1]:SetText(w[3] .. "   " .. words(t)) end
@@ -6849,7 +7202,7 @@ do
         lit = false
         for _, r in ipairs(t and t.recs or {}) do if r.bag == bag then lit = true break end end
       end
-      f:SetAlpha(lit and 1 or 0.3)
+      if f ~= CS.moving then f:SetAlpha(lit and 1 or 0.3) end
     end
   end
 
@@ -6884,6 +7237,7 @@ do
       if CS.canTick(x, t) then items[#items + 1] = { text = t[2], tip = t[3], checked = CS.isOn(x, t), func = function() CS.setOn(x, t, not CS.isOn(x, t)) end } end
     end
     items[#items + 1] = { text = "Border around it", checked = x.border, func = function() x.border = not x.border or nil; changed() end }
+    if CS.spotOf(x) then items[#items + 1] = { text = "Usual place and size", tip = "You moved or resized this dial. This puts it back among your sections.", func = function() x.at, x.big = nil, nil; changed() end } end
     items[#items + 1] = { text = "Rename...", tip = "Leave it empty for the bag's own name.", func = function() CS.rename(x) end }
     items[#items + 1] = { text = "Colour...", func = function() C_Timer.After(0, function() CS.colours(anchor, x) end) end }
     items[#items + 1] = { text = "All settings...", func = function() S.BiBDrawer.bagKey = x.bag; S:ShowBiBOptions("Ammo bag") end }
