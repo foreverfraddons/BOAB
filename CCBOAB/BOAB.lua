@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 51) end
+if S.ModuleRev then S:ModuleRev("BiB", 52) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -37,6 +37,7 @@ local DEF = {
   sortButton = false,                -- a button by the search box that sorts what you see (rev 41 / 48)
   overfill = false,                  -- Overfill Protection: no more ammo than the quiver has room for (rev 50)
   noSort = false,                    -- sorting off: items stay in your bags' own order, in any layout (rev 38 / 44)
+  keepSecs = {},                     -- sorting off, in one grid: the sections that still show (rev 52)
   sort = "type", desc = false, group = true, flow = true, headers = true, split = false,
   empty = "one", reagentSplit = true, reagentColor = { 0.25, 0.75, 0.45 }, newFirst = true, junkLast = true, cats = {},
   -- show
@@ -748,9 +749,7 @@ do
   end
 end
 
-local function category(r, c, noNew)
-  local own1 = CS.of(r)                                   -- your own sections come before everything
-  if own1 then return own1.id end
+local function builtIn(r, c, noNew)
   if r.new and c.newFirst and c.cats.new ~= false and not noNew then return "new" end
   if r.quality == 0 and c.cats.junk ~= false then return "junk" end
   if c.cats.class ~= false and classItem(r) then return "class" end
@@ -764,6 +763,89 @@ local function category(r, c, noNew)
   elseif cl == 1 or cl == 11 or cl == 6 then id = "bags" end
   if c.cats[id] == false then id = "misc" end
   return id
+end
+local function category(r, c, noNew)
+  local own1 = CS.of(r)                                   -- your own sections come before everything
+  if own1 then return own1.id end
+  return builtIn(r, c, noNew)
+end
+-- Sorting off with sections (rev 52, user 2026-12-26: "I like how it works now with sorting off, but I'd like to be able to
+-- use a section still, can we make it so I can use sections and have the bag function on one grid/sorting off"):
+-- cfg().keepSecs = { [section] = true }, the ones that still show. Everything else, and every free slot, stays in the one
+-- grid where you put it. None picked (the usual): one grid, as before. Not with one box per bag.
+do
+  local KEEP = { newFirst = true, cats = setmetatable({}, { __index = function(_, id) return CS.kept[id] and true or false end }) }
+  CS.kept = {}
+  function CS.keeps(c)
+    c = c or cfg()
+    if not c.noSort or c.split or type(c.keepSecs) ~= "table" then return end
+    for id in pairs(c.keepSecs) do if id ~= "misc" and id ~= "empty" and (CAT_RANK[id] or CS.byId(id)) then return c.keepSecs end end
+  end
+  -- the picked section an item goes in; nil: it stays in the grid
+  function CS.keptOf(r, kept)
+    if r.empty then return end
+    CS.kept = kept
+    local x = CS.of(r)
+    if x and not x.bag and kept[x.id] then return x.id end
+    local id = builtIn(r, KEEP)
+    return id ~= "misc" and kept[id] and id or nil
+  end
+  function CS.keep(id, on)
+    local c = cfg()
+    c.keepSecs = type(c.keepSecs) == "table" and c.keepSecs or {}
+    if (c.keepSecs[id] and true or false) == (on and true or false) then return end
+    c.keepSecs[id] = on and true or nil
+    if type(c.gridAt) == "table" then c.gridAt = nil end          -- (other sections: the grid starts from your bags' order again)
+  end
+  -- An item that joins or leaves a picked section takes its slot out of the grid or puts it back. The others don't move
+  -- up for that: a free slot from the end takes the empty square, and one that comes back goes at the end.
+  -- cfg().gridAt[whose] = { "bag:slot", ... }, the squares as they were
+  function CS.steady(items)
+    local whose = S.BiBCharKey and S.BiBCharKey()
+    if not whose then return items end
+    local c = cfg()
+    c.gridAt = type(c.gridAt) == "table" and c.gridAt or {}
+    local was = type(c.gridAt[whose]) == "table" and c.gridAt[whose] or nil
+    local out = items
+    if was then
+      local by, new = {}, {}
+      for _, r in ipairs(items) do by[CS.placeKey(r)] = r end
+      local sq, n = {}, #was
+      for i, k in ipairs(was) do sq[i] = by[k] or false; by[k] = nil end
+      for _, r in ipairs(items) do if by[CS.placeKey(r)] then new[#new + 1] = r end end
+      local at = 1
+      for i = 1, n do
+        if not sq[i] then
+          if new[at] then sq[i] = new[at]; at = at + 1
+          else
+            local last, free1
+            for j = n, i + 1, -1 do if sq[j] then last = last or j; if sq[j].empty then free1 = j break end end end
+            last = free1 or last                                  -- (no free one: the last item, rather than all of them moving up)
+            if last then sq[i], sq[last] = sq[last], false end
+          end
+        end
+      end
+      out = {}
+      for i = 1, n do if sq[i] then out[#out + 1] = sq[i] end end
+      for i = at, #new do out[#out + 1] = new[i] end
+    end
+    local keys = {}
+    for i, r in ipairs(out) do keys[i] = CS.placeKey(r) end
+    c.gridAt[whose] = keys
+    return out
+  end
+  -- the Sort button starts from the squares as they are, and what it makes is where the grid goes on from
+  function CS.steadySort(whose, kept)
+    local c = cfg()
+    local g = whose and type(c.gridAt) == "table" and c.gridAt[whose]
+    if type(g) ~= "table" then return end
+    if not kept then c.gridAt[whose] = nil return end
+    local out, seen = {}, {}
+    for i, k in ipairs(g) do out[i] = k; seen[k] = true end
+    for _, k in ipairs(type(c.place) == "table" and type(c.place[whose]) == "table" and c.place[whose] or {}) do if not seen[k] then out[#out + 1] = k end end
+    c.place = type(c.place) == "table" and c.place or {}
+    c.place[whose], c.gridAt[whose] = out, nil
+  end
 end
 
 local SORTS = {
@@ -1069,6 +1151,20 @@ local function sections(list, c, onlyBag, holes)
     s.name, s.custom, s.color, s.box = x.name, x, x.color, x.border and true or false
     return s
   end
+  local function inOwn(id)
+    local s = sec(id, CAT_NAME[id] or id, ranks[id] or 50)
+    if not s.color and not CAT_RANK[id] then local x = CS.byId(id); if x then mine(x) end end
+    if id == "class" and not s.color then
+      s.box = true
+      local _, cname = myClass()
+      s.name = cname and (cname .. " items") or s.name
+      s.color = classColor()
+    end
+    return s
+  end
+  -- (sorting off: over the grid, or under it when you put them under it in the list)
+  local kept = c.plain and c.kept or nil
+  local function place(id) local k = ranks[id] or 50; return k / 1000 + (k > (ranks.empty or 99) and 1 or 0) end
   for _, r in ipairs(list) do
     if onlyBag == nil or r.bag == onlyBag then
       local s
@@ -1077,21 +1173,20 @@ local function sections(list, c, onlyBag, holes)
       if bx then
         s = mine(bx); s.bagbox = true; r.extra = extra or false
         if not s.at and not r.extra then s.at = r.bag end
-        if c.split then s.rank = s.at or 100 elseif not c.group then s.rank = (ranks[bx.id] or 50) / 1000 end
+        if c.split then s.rank = s.at or 100 elseif kept then s.rank = place(bx.id) elseif not c.group then s.rank = (ranks[bx.id] or 50) / 1000 end
       elseif c.reagentSplit and reagentBag and r.bag == reagentBag and (c.split or not c.group or CAT_RANK[r.cat]) then s = sec("reagent", REAGENT_NAME, 200)
       elseif c.split then s = sec("bag" .. r.bag, bagName(r.bag), r.bag)
       elseif c.group then
-        if r.empty then s = sec("empty", CAT_NAME.empty, ranks.empty or 99) else s = sec(r.cat, CAT_NAME[r.cat] or r.cat, ranks[r.cat] or 50) end
-        if not s.color and not CAT_RANK[r.cat] then local x = CS.byId(r.cat); if x then mine(x) end end
-        if r.cat == "class" and not s.color then
-          s.box = true
-          local _, cname = myClass()
-          s.name = cname and (cname .. " items") or s.name
-          s.color = classColor()
-        end
-      else s = sec("all", "", 1) end
+        if r.empty then s = sec("empty", CAT_NAME.empty, ranks.empty or 99) else s = inOwn(r.cat) end
+      else
+        local id = kept and CS.keptOf(r, kept)
+        if id then s = inOwn(id); s.rank = place(id) else s = sec("all", "", 1) end
+      end
       if r.empty and not s.bagbox and not (c.spots and c.empty == "all") then s.empties[#s.empties + 1] = r else s.items[#s.items + 1] = r end
     end
+  end
+  if kept and holes and onlyBag == nil then
+    for _, x in ipairs(CS.list()) do if not x.bag and kept[x.id] then local s = mine(x); s.hole, s.rank = true, place(x.id) end end
   end
   if c.group and not c.split then
     -- your own sections show in the bags even while nothing is in them: a tile to drop items on
@@ -1108,6 +1203,7 @@ local function sections(list, c, onlyBag, holes)
       if s.bagbox and a.extra ~= b.extra then return b.extra end        -- (what isn't in that bag goes last)
       return less(a, b, c)
     end)
+    if kept and holes and s.id == "all" then s.items = CS.steady(s.items) end
     -- "keep at the bottom" types go after the free slots
     local bottom = {}
     for i = #s.items, 1, -1 do if not c.plain and not s.bagbox and atBottom(s.items[i]) then table.insert(bottom, 1, table.remove(s.items, i)) end end
@@ -2884,7 +2980,7 @@ end
 local function layout()
   if not win then return end
   local c = cfg()
-  if c.noSort then c = S.BiBPlain(c) end
+  if c.noSort then c = S.BiBPlain(c); if onlyBag == nil then c.kept = CS.keeps(cfg()) end end
   missing = false
   local list, total, free = scan()
   if c.noSort then CS.arrange(S.BiBCharKey and S.BiBCharKey(), list) end
@@ -2898,7 +2994,7 @@ local function layout()
   local cols = math.max(4, math.min(40, c.cols))
   if W then cols = math.max(4, math.min(40, math.floor((W - c.pad * 2 + sp) / cell))) end
   local fullW = cols * cell - sp
-  local hdrH = (c.headers and (c.group or c.split)) and HDR_H or 0
+  local hdrH = (c.headers and (c.group or c.split or c.kept)) and HDR_H or 0
   for _, b in pairs(btns) do b:Hide() end
   for _, h in ipairs(headers) do h:Hide() end
   wipe(placed)
@@ -2911,7 +3007,7 @@ local function layout()
   secs = CS.asCards(secs, onlyBag ~= nil)
   local baseH = hdrH
   local function place(s, x0, y0, bw)
-    local hdrH = s.bagbox and ((c.headers or CS.opened[s.custom.id]) and HDR_H or 0) or baseH
+    local hdrH = s.bagbox and ((c.headers or CS.opened[s.custom.id]) and HDR_H or 0) or s.id ~= "all" and baseH or 0      -- (the one grid has no name)
     local wide = math.max(size, bw * cell - sp)
     local tall = hdrH + math.max(1, math.ceil(#s.items / bw)) * cell - sp
     -- a dial you put here (rev 51): the name beside or under it, the slots round it
@@ -2999,7 +3095,7 @@ local function layout()
   if tileW > 0 and (beside < 3 or not secs[1] or secs[1].box) then
     y = tileH + (secs[1] and c.gap or 0); beside = 0
   end
-  if c.flow and (c.group or c.split) then
+  if c.flow and (c.group or c.split or c.kept) then
     -- small sections sit side by side
     local x, shelfH = 0, 0
     if beside > 0 then x, shelfH = besideX, tileH end
@@ -3010,11 +3106,12 @@ local function layout()
       shelfH = 0; x = 0
      else
       local bw = math.min(si == 1 and beside > 0 and beside or cols, math.max(#s.items, s.bagbox and 6 or hdrH > 0 and 2 or 1))
+      if s.id == "all" then bw = si == 1 and beside > 0 and beside or cols end      -- (the one grid: a row of its own)
       local wpx = bw * cell - sp
       if x > 0 and x + wpx > fullW + 0.5 then y = y + shelfH + c.gap; x = 0; shelfH = 0 end
       -- a dial in the way: past it, on the next row, or (too wide for both) round it
       if CS.obs[1] then
-        local top = (s.bagbox and ((c.headers or CS.opened[s.custom.id]) and HDR_H or 0) or baseH) + math.ceil(math.max(1, #s.items) / bw) * cell - sp
+        local top = (s.bagbox and ((c.headers or CS.opened[s.custom.id]) and HDR_H or 0) or s.id ~= "all" and baseH or 0) + math.ceil(math.max(1, #s.items) / bw) * cell - sp
         local to = CS.beside(x, y, wpx, top, fullW, math.max(c.gap, sp + 4))
         if not to and x > 0 then y = y + shelfH + c.gap; shelfH = 0; to = CS.beside(0, y, wpx, top, fullW, math.max(c.gap, sp + 4)); x = 0 end
         if to then x = to else bw = cols; wpx = fullW end
@@ -3249,9 +3346,11 @@ function S.BiBSortNow()
   local c = cfg()
   if c.noSort then
     local rb = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
+    local kept = CS.keeps(c)
+    CS.steadySort(S.BiBCharKey and S.BiBCharKey(), kept)
     CS.sortSlots(S.BiBCharKey and S.BiBCharKey(), (scan(true)), c, function(r)
       local x = CS.boxFor(r)
-      return x and x.id or (c.reagentSplit and rb and r.bag == rb and "reagent") or c.split and "bag" .. r.bag or "main"
+      return x and x.id or kept and CS.keptOf(r, kept) or (c.reagentSplit and rb and r.bag == rb and "reagent") or c.split and "bag" .. r.bag or "main"
     end)
   end
   S:RefreshBiB(true)
@@ -3749,7 +3848,7 @@ do
   local make = {}
   local function bankGroup() return S.BiBBankHow((S.BiBBankView())).group end
   local function inSections() return D.layout() == "sections" or bankGroup() == "sections" end       -- (the bank uses the same ones)
-  local function named() return D.layout() ~= "none" or bankGroup() ~= "none" end
+  local function named() return D.layout() ~= "none" or bankGroup() ~= "none" or CS.keeps() ~= nil end
 
   -- the sections, top to bottom: tick to use, arrows to move
   local function sectionList(p)
@@ -3815,10 +3914,62 @@ do
     end)
     p.rows[#p.rows].name, p.rows[#p.rows].words = "Which sections, and their order", "category categories move up down free slots join edit"
   end
+  -- sorting off, in one grid: the sections that still show, and where the grid goes among them (rev 52)
+  local function free() local c = cfg(); return c.noSort and not c.split and true or false end
+  local function keepList(p)
+    local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 24)
+    local rows, n = {}, 0
+    local function line(i)
+      local row = CreateFrame("Frame", nil, f)
+      row:SetSize(IW, 24); row:SetPoint("TOPLEFT", 0, -(i - 1) * 24)
+      row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints(); row.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.03 or 0.06)
+      row.n = UI:Text(row, ""); row.n:SetPoint("LEFT", 30, 0); row.n:SetPoint("RIGHT", -114, 0); row.n:SetWordWrap(false)
+      row.use = UI:Check(row, "", false, function(v) CS.keep(row.id, v); S.BiBOrderChanged(); D.refresh() end)
+      row.use:SetPoint("LEFT", 5, 0)
+      UI:Tip(row.use, function() return CAT_NAME[row.id] or "" end, "Tick: these items get a section of their own. Untick: they stay in the grid, where you put them.")
+      row.more = UI:Button(row, "Edit", 48, 18, function(self) CS.menu(self, CS.byId(row.id)) end); row.more:SetPoint("RIGHT", -60, 0)
+      row.up = UI:Button(row, "^", 26, 18, function(_, b) S.BiBMoveSection(row.id, b == "RightButton" and "top" or row.prev) end, "Move up. Right-click: straight to the top.")
+      row.up:SetPoint("RIGHT", -31, 0)
+      row.down = UI:Button(row, "v", 26, 18, function(_, b) S.BiBMoveSection(row.id, b == "RightButton" and "bottom" or row.next) end, "Move down. Right-click: straight to the bottom.")
+      row.down:SetPoint("RIGHT", -3, 0)
+      return row
+    end
+    D.keepRows = rows
+    local e = add(p, f, function() return n * 24 + 8 end, free, function()
+      local ids, at = {}, {}
+      for i, id in ipairs(S.BiBOrder()) do if id ~= "misc" then ids[#ids + 1] = id; at[#at + 1] = i end end
+      n = #ids
+      local kept = type(cfg().keepSecs) == "table" and cfg().keepSecs or {}
+      for i, id in ipairs(ids) do
+        local row = rows[i] or line(i)
+        rows[i], row.id = row, id
+        row.prev, row.next = i > 1 and at[i - 1] - at[i] or 0, i < n and at[i + 1] - at[i] or 0
+        local x = CS.byId(id)
+        local grid = id == "empty"
+        local name = x and CS.label(x) or CAT_NAME[id] or id
+        if x and x.bag and not CS.stat[x.id] then name = "|cff888888" .. x.name .. " (not worn)|r" end
+        if grid then local g = TH().gold; name = string.format("|cff%02x%02x%02xThe grid: all the rest and your free slots|r", g[1] * 255, g[2] * 255, g[3] * 255) end
+        if id == "class" then local _, cname = myClass(); if cname then name = cname .. " items" end end
+        row.n:SetText(name)
+        row.use:SetShown(not grid and not (x and x.bag))           -- (a bag's box has its own tick on the Ammo bag page)
+        local on = grid or x and x.bag or kept[id]
+        row.use:SetChecked(on and true or false); row.n:SetAlpha(on and 1 or 0.6)
+        row.more:SetShown(x ~= nil)
+        row.up:SetEnabled(i > 1); row.down:SetEnabled(i < n)
+        row:Show()
+      end
+      for i = n + 1, #rows do rows[i]:Hide() end
+      f:SetHeight(math.max(1, n * 24))
+    end)
+    e.name, e.words = "Sections while Sorting is off", "keep section one grid category own free"
+  end
   function make.Layout(p)
     choice(p, "Layout", D.LAYOUTS, D.layout, D.setLayout)
-    note(p, "Sorting is off: drag your items wherever you like, they stay there. Your sections come back when you turn it on.", 32, function() local c = cfg(); return c.noSort and not c.split and (c.group or c.groupWas) end)
-    note(p, "Sorting is off: drag your items wherever you like, they stay there.", 32, function() local c = cfg(); return c.noSort and not (not c.split and (c.group or c.groupWas)) end)
+    note(p, "Sorting is off: drag your items wherever you like, they stay there. Tick the sections you still want in your bags; everything else stays in one grid. Turn Sorting on to get them all back.", 46, free)
+    note(p, "Sorting is off: drag your items wherever you like, they stay there.", 32, function() local c = cfg(); return c.noSort and c.split end)
+    keepList(p)
+    buttons(p, { { "New section...", 120, function() CS.create(nil, true) end, "Make a section of your own and give it a name. Then drag items onto it, or let it fill by itself." },
+      { "Default order", 110, function() cfg().order = nil; S.BiBOrderChanged() end } }, free)
     note(p, "Your bank uses these sections:", 18, function() return D.layout() ~= "sections" and bankGroup() == "sections" end)
     sectionList(p)
     buttons(p, { { "New section...", 120, function() CS.create() end, "Make a section of your own and give it a name. Then drag items onto it, or let it fill by itself." },
@@ -3827,7 +3978,7 @@ do
       function() return cfg().headers == false and "hide" or cfg().headerFade and "hover" or "show" end,
       function(v) cfg().headers, cfg().headerFade = v ~= "hide", v == "hover"; both() end, named)
     select(p, "Free slots", D.FREE, function() return cfg().noSort and "all" or cfg().empty end, put("empty"), nil, val("noSort"))
-    tick(p, "Small sections side by side", val("flow"), put("flow"), "Packs little sections next to each other instead of one per row.", function() return D.layout() ~= "none" end)
+    tick(p, "Small sections side by side", val("flow"), put("flow"), "Packs little sections next to each other instead of one per row.", function() return D.layout() ~= "none" or CS.keeps() ~= nil end)
     tick(p, "Reagent bag in its own box", val("reagentSplit"), put("reagentSplit"), "Keeps the reagent bag's slots apart from your other bags, inside a coloured border.")
     swatch(p, "Colour of the reagent box", val("reagentColor"), bags, val("reagentSplit"))
     head(p, "More sorting")
@@ -4138,7 +4289,7 @@ do
       UI:Confirm("Put every B.O.A.B. look and sorting option back to how it started?", function()
         local c = cfg()
         for k, v in pairs(DEF) do if k ~= "on" and k ~= "bankMemory" and k ~= "bankWindow" and k ~= "overfill" and not k:find("^open") then c[k] = copy(v) end end
-        c.ownStyle, c.ownLook, c.place = nil, nil, nil
+        c.ownStyle, c.ownLook, c.place, c.gridAt = nil, nil, nil, nil
         rebuildTypeRank(); S.BiBRestyle(); HS.floatDraw(); D.refresh()
       end, "Reset")
     end } })
@@ -6262,18 +6413,22 @@ do
     changed()
   end
   function CS.delete(x)
+    CS.keep(x.id, nil)
     for i, s in ipairs(CS.list()) do if s == x then table.remove(CS.list(), i) break end end
     CAT_NAME[x.id] = nil
     if cfg().emptyWith == x.id then cfg().emptyWith = "empty" end
     changed()
   end
   -- ask for a name; id = an item to start it with
-  function CS.create(id)
+  function CS.create(id, bags)               -- bags: from the list for your bags (sorting off): it's ticked there
     later(function() UI:Prompt("Name your new section:", "", function(t)
       local x = CS.new(t, not id and S.BiBBankHow((S.BiBBankView())).group == "sections")      -- (made from the list for the bank)
       if not x then return end
+      local tick = cfg().noSort and (id or bags)
+      if tick then CS.keep(x.id, true) end
       if id then CS.put(id, x) else changed() end
-      if cfg().noSort then S:Print("Your sections show when Sorting is on and the layout is Sections.") end
+      if cfg().noSort and cfg().split then S:Print("Your sections show in the layouts Sections and One grid.")
+      elseif cfg().noSort and not tick then S:Print("To see it in your bags too, tick it in the settings under Layout.") end
     end) end)
   end
 
@@ -6283,7 +6438,7 @@ do
     local at = CS.of(r)
     local items = { { text = r.name or "Item", title = true } }
     for _, x in ipairs(CS.list()) do
-      if not x.bag then items[#items + 1] = { text = CS.label(x), checked = x == at, func = function() CS.put(id, x) end } end
+      if not x.bag then items[#items + 1] = { text = CS.label(x), checked = x == at, func = function() if cfg().noSort then CS.keep(x.id, true) end; CS.put(id, x) end } end
     end
     items[#items + 1] = { text = "New section with this item...", func = function() CS.create(id) end }
     if at then items[#items + 1] = { text = "Take it out of " .. CS.label(at), func = function() CS.takeOut(id) end } end
@@ -7079,12 +7234,12 @@ do
     local mx, my = mouse()
     f.ox, f.oy = mx - ((f:GetLeft() or 0) - (content():GetLeft() or 0)), my - ((content():GetTop() or 0) - (f:GetTop() or 0))
     local w, h = wc * CS.cell - CS.sp, hc * CS.cell - CS.sp
-    f.fromX, f.fromY, f.far = mx, my, false
+    f.fromX, f.fromY, f.far, f.sizing = mx, my, false, nil
     if sizing then
       -- (from the corner it's dragged by; one that stood in line gets the square it's nearest to)
       f.toC = math.max(0, math.min(CS.cols - wc, math.floor((mx - f.ox) / CS.cell + 0.5)))
       f.toR = math.max(0, math.floor((my - f.oy) / CS.cell + 0.5))
-      f.sizing = { wc, hc }
+      f.sizing, f.was = { wc, hc }, { wc, hc }
       f:ClearAllPoints(); f:SetPoint("TOPLEFT", content(), "TOPLEFT", f.toC * CS.cell, -f.toR * CS.cell)
       f.ox, f.oy = f.w - f.ox, f.h - f.oy
     else f.ox, f.oy = f.ox / math.max(1, f.w) * w, f.oy / math.max(1, f.h) * h end
@@ -7094,7 +7249,7 @@ do
     squaresShown(f)
     if sizing then grid.to:Hide() else grid.to:Show() end
     f:SetScript("OnUpdate", follow); follow(f)
-    if sizing then f.was = { f.sizing[1], f.sizing[2] } end
+    if f.sizing then f.was = { f.sizing[1], f.sizing[2] } end
   end
   function CS.letGo(f)
     if CS.moving ~= f then return end

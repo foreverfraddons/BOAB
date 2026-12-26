@@ -6,6 +6,7 @@ A bag addon for **World of Warcraft: Forever**. All your bags in one window - so
 
 ## What it does
 - **One bag window** instead of the game's bags: items grouped into sections (equipment, consumables, trade goods, junk...), sorted the way you like, with a search box (name, type, quality, item level...), a bag bar, a reagent bag box and one-click junk selling. Sorting only changes how the window shows your items - nothing in your real bags is moved.
+- **Free grid with sections:** turn Sorting off and every item stays where you put it. Tick the sections you still want, built-in ones or your own; everything else stays in one grid.
 - **Boxes for your bags:** your quiver, ammo pouch, soul bag, herb bag or any other bag in a box of its own that says when it's full or runs low - as its slots, one line with a gauge, a dial, or drawn arrows, bullets and shards. Drag a dial anywhere in your bag and pull its corner to resize it: it snaps to the slots, and your items make room. They have a settings tab of their own, Ammo bag, with **Overfill Protection**: it stops you from buying more ammo than your quiver or pouch has room for.
 - **Your look:** slot size, spacing, roundness, colours, backgrounds, columns; resize the window from its corner.
 - **Search that finds it anywhere:** type in the search box and a list shows what's in your bags, your bank and on your other characters of the same realm and ruleset. Click an item to light it up; with EverArrow a button leads you to the nearest bank, with AltOrders a button orders it from the character that has it.
