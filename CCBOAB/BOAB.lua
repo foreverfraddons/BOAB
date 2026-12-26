@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 47) end
+if S.ModuleRev then S:ModuleRev("BiB", 48) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -34,7 +34,7 @@ local DEF = {
   bg = "theme", bgColor = { 0.06, 0.06, 0.07 }, bgAlpha = 0.94, edgeColor = { 0.32, 0.32, 0.36 }, edgeTheme = true,
   slot = "theme", slotColor = { 0.13, 0.13, 0.15 }, slotAlpha = 0.9, round = 0,
   -- sorting
-  sortButton = false,                -- a button by the search box that turns sorting on and off (rev 41)
+  sortButton = false,                -- a button by the search box that sorts what you see (rev 41 / 48)
   noSort = false,                    -- sorting off: items stay in your bags' own order, in any layout (rev 38 / 44)
   sort = "type", desc = false, group = true, flow = true, headers = true, split = false,
   empty = "one", reagentSplit = true, reagentColor = { 0.25, 0.75, 0.45 }, newFirst = true, junkLast = true, cats = {},
@@ -883,6 +883,7 @@ function S.BiBPlain(c)
 end
 local function less(a, b, c)
   if c.plain then
+    if a.pos and b.pos and a.pos ~= b.pos then return a.pos < b.pos end      -- (where the Sort button put that slot)
     local ba, bb = a.ord or a.bag, b.ord or b.bag        -- (ord: the banker's own order of bags)
     if ba ~= bb then return ba < bb end
     return a.slot < b.slot
@@ -907,6 +908,36 @@ local function less(a, b, c)
   return a.slot < b.slot
 end
 S.BiBLess = less
+-- The Sort button with sorting off (rev 48, user 2026-12-26: "Sort button should be sorting the bag not turning
+-- sorting on and off ... visually sort the bag do not physically move the items"). What's remembered is only the
+-- order the slots are drawn in, cfg().place[whose] = { "bag:slot", ... }: every square on the screen stays one real
+-- slot, so an item dragged to another square lands, and stays, there.
+function CS.placeKey(r) return (r.rb or r.bag) .. ":" .. r.slot end        -- (rb: the real bag of a remembered bank slot)
+function CS.arrange(whose, recs)
+  local all = cfg().place
+  local p = whose and type(all) == "table" and all[whose]
+  if type(p) ~= "table" then return end
+  local at, n = {}, #p
+  for i, k in ipairs(p) do at[k] = i end
+  for i, r in ipairs(recs) do r.pos = at[CS.placeKey(r)] or n + i end       -- (a new bag's slots: at the end)
+end
+function CS.sortSlots(whose, recs, c)
+  if not whose then return end
+  rebuildTypeRank()
+  local items, bottom, free, special = {}, {}, {}, {}
+  for _, r in ipairs(recs) do
+    local t = r.empty and ((r.family or 0) == 0 and free or special) or not r.empty and atBottom(r) and bottom or items
+    t[#t + 1] = r
+  end
+  local function by(a, b) return less(a, b, c) end
+  local out = {}
+  for _, l in ipairs({ items, free, special, bottom }) do                  -- (as sorting does it: "Bottom" kinds after the free slots)
+    table.sort(l, by)
+    for _, r in ipairs(l) do out[#out + 1] = CS.placeKey(r) end
+  end
+  cfg().place = type(cfg().place) == "table" and cfg().place or {}
+  cfg().place[whose] = out
+end
 
 local function bagName(bag)
   if bag == 0 then return BACKPACK_TOOLTIP or "Backpack" end
@@ -1470,6 +1501,8 @@ local function repaint()
     if b and b:IsShown() then
       if r.empty and b.rec and b.rec.empty then r.freeCount = b.rec.freeCount end
       paint(b, r, c)
+      local t = btns[r.bag .. ":" .. r.slot .. "+"]          -- (it's on the active bar: its slot in the bags)
+      if t and t:IsShown() then paint(t, r, c) end
     end
   end
   win.freeText:SetText(c.free and (free .. " / " .. total .. " free") or "")
@@ -1882,18 +1915,38 @@ do
         if not pick[id] or (r.count or 1) < (pick[id].count or 1) then pick[id] = r end
       end
     end
+    local c = cfg()
+    if not combat() then                     -- (their other stacks too: one of them goes on the bar when this one is used up in a fight)
+      for _, r in ipairs(list) do
+        local id = not r.empty and tonumber(r.id) or nil
+        if id and total[id] and (c.noSort or CS.boxHas(r)) then HS.twin(r.bag, r.slot) end
+      end
+    end
     for _, e in ipairs(l) do
       HS.items[#HS.items + 1] = { e = e, id = e.id, r = pick[e.id], total = total[e.id] }
       if pick[e.id] then gone[pick[e.id]] = true end
     end
     local out = {}
-    local c = cfg()
-    local keep = c.noSort      -- (sorting off: a dim picture stays in its place)
+    local keep = c.noSort      -- (sorting off: it's in its slot in the bags too)
     for _, r in ipairs(list) do
       if not gone[r] then out[#out + 1] = r
-      elseif keep or CS.boxHas(r) then out[#out + 1] = { bag = r.bag, slot = r.slot, family = r.family, cat = r.cat, icon = r.icon, name = r.name, onBar = true } end
+      elseif keep or CS.boxHas(r) then out[#out + 1] = setmetatable({ onBar = true }, { __index = r }) end
     end
     return out
+  end
+  -- An item on the bar is shown in its slot in the bags as well where every slot has its place (user 2026-12-26: "items
+  -- should not be greyed out and locked if on the active bar"). The bar has the slot's button, so the bags get a second
+  -- one for the same slot, like any other. Those are never made in a fight either: until it's over a plain picture stands in.
+  function HS.twin(bag, slot)
+    local key = bag .. ":" .. slot .. "+"
+    local b = btns[key]
+    if not b then
+      if combat() then slotsShort = true; return nil end
+      b = makeButton(bag, slot); btns[key] = b
+      b:HookScript("PostClick", trackMenu)
+      b:Hide()
+    end
+    return b
   end
   local ghosts, ghostN = {}, 0
   function HS.noGhosts() ghostN = 0; for _, f in ipairs(ghosts) do f:Hide() end end
@@ -1902,17 +1955,15 @@ do
     local f = ghosts[ghostN]
     if not f then
       f = CreateFrame("Frame", nil, win.content); ghosts[ghostN] = f
-      f.bg = f:CreateTexture(nil, "BACKGROUND"); f.bg:SetAllPoints()
-      f.icon = f:CreateTexture(nil, "ARTWORK"); f.icon:SetPoint("TOPLEFT", 2, -2); f.icon:SetPoint("BOTTOMRIGHT", -2, 2)
-      f.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92); f.icon:SetDesaturated(true); f.icon:SetAlpha(0.3)
+      f.icon = f:CreateTexture(nil, "ARTWORK"); f.icon:SetAllPoints(); f.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+      f.count = UI:Text(f, "", "small", "RIGHT"); f.count:SetPoint("BOTTOMRIGHT", -2, 2)
       f:EnableMouse(true)
       f:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:AddLine(self.what or "Item", 1, 1, 1); GameTooltip:AddLine("Its slot in your bags - it's shown on its own button.", 0.6, 0.6, 0.6)
+        if GameTooltip.SetBagItem then pcall(GameTooltip.SetBagItem, GameTooltip, self.bag, self.slot) end
         GameTooltip:Show()
       end)
       f:SetScript("OnLeave", function() GameTooltip:Hide() end)
-      -- it's a slot like the others: drop something in it, or drag the item out
       local function holding() return CursorHasItem and CursorHasItem() end
       local function drop(self)
         if self.dropped == GetTime() then return end           -- (one drop can come in twice)
@@ -1925,8 +1976,7 @@ do
     end
     f.bag, f.slot = r.bag, r.slot
     f.what, f.at = r.name, r.bag .. ":" .. r.slot
-    local fl = TH().field
-    f.bg:SetColorTexture(fl[1], fl[2], fl[3], 0.5); f.icon:SetTexture(r.icon)
+    f.icon:SetTexture(r.icon); f.count:SetText((r.count or 1) > 1 and r.count or "")
     f:SetSize(size, size); f:ClearAllPoints(); f:SetPoint("TOPLEFT", win.content, "TOPLEFT", x, -y); f:Show()
   end
   -- are they still in the same slots? (a quick repaint would draw another item in the card)
@@ -2767,6 +2817,7 @@ local function layout()
   if c.noSort then c = S.BiBPlain(c) end
   missing = false
   local list, total, free = scan()
+  if c.noSort then CS.arrange(S.BiBCharKey and S.BiBCharKey(), list) end
   local size, sp = c.size, c.spacing
   local cell = size + sp
   -- a window you sized yourself (corner grip) keeps its size: the columns follow its width
@@ -2809,8 +2860,11 @@ local function layout()
     end
     for i, r in ipairs(s.items) do
       local col, row = (i - 1) % bw, math.floor((i - 1) / bw)
-      if r.onBar then HS.ghost(r, x0 + col * cell, y0 + hdrH + row * cell, size) end
-      local b = not r.onBar and getButton(r.bag, r.slot)
+      local b
+      if r.onBar then
+        b = HS.twin(r.bag, r.slot)
+        if not b then HS.ghost(r, x0 + col * cell, y0 + hdrH + row * cell, size) end
+      else b = getButton(r.bag, r.slot) end
       if b then
         b:SetSize(size, size)
         b:ClearAllPoints()
@@ -2937,7 +2991,7 @@ local function layout()
   win.scrollMax = math.max(0, y - bodyH)
   win.scroll:SetVerticalScroll(math.min(win.scroll:GetVerticalScroll() or 0, win.scrollMax))
   win.search:SetShown(c.search)
-  S.BiBSortButton(win, cfg().noSort, function() cfg().noSort = not cfg().noSort; S.BiBOrderChanged() end)
+  S.BiBSortButton(win, S.BiBSortNow)
   if c.sortButton and fullW + c.pad * 2 < 200 then win.search:Hide() end      -- (no room for both)
   win.freeText:SetText(c.free and (free .. " / " .. total .. " free") or "")
   win.gold:SetText(c.gold and moneyText() or "")
@@ -3099,18 +3153,22 @@ local function restorePos()
   end
 end
 
--- The sort button by the search box (rev 41, user 2026-12-25): one click turns sorting on or off. It only changes what the window shows; nothing is moved in your bags or bank.
-function S.BiBSortButton(w, off, flip)
+-- The sort button by the search box (rev 41, user 2026-12-25): one click sorts what you see (rev 48; it used to turn sorting on and off). It only changes what the window shows; nothing is moved in your bags or bank.
+function S.BiBSortNow()
+  if cfg().noSort then CS.sortSlots(S.BiBCharKey and S.BiBCharKey(), (scan(true)), cfg()) end
+  S:RefreshBiB(true)
+end
+function S.BiBSortButton(w, flip)
   local on = cfg().sortButton and true or false
   local b = w.quickSort
   if on and not b then
     b = UI:Button(w, "Sort", 96, 20, function() if w.quickFlip then w.quickFlip() end end,
-      "Turn sorting on or off. Off: every slot shows where it is and items go wherever you drag them. Nothing is moved in your bags or bank.")
+      "Sort what you see here, in the order picked in the settings. Your items aren't moved in your real bags or bank.")
     b:SetPoint("TOPRIGHT", -10, -(HEAD + 6))
     w.quickSort = b
   end
   w.quickFlip = flip
-  if b then b:SetShown(on); if on then b:SetText(off and "Sorting: off" or "Sorting: on") end end
+  if b then b:SetShown(on) end
   if w.search and w.quickOn ~= on then
     w.quickOn = on
     w.search:ClearAllPoints()
@@ -3119,7 +3177,7 @@ function S.BiBSortButton(w, off, flip)
 end
 function S.BiBSortButtonRow()
   local c = cfg()
-  return { text = "Show a sort button", checked = c.sortButton, tip = "A button by the search box, in your bags and your bank, that turns sorting on and off. It never moves your items.",
+  return { text = "Show a sort button", checked = c.sortButton, tip = "A button by the search box, in your bags and your bank, that sorts what you see. It never moves your items.",
     func = function() c.sortButton = not c.sortButton; S.BiBOrderChanged() end }
 end
 
@@ -3584,7 +3642,7 @@ do
     { value = "bag", text = "One box per bag", w = 116, tip = "Each of your bags in a box of its own." },
     { value = "none", text = "One grid", w = 72, tip = "Everything together." } }
   D.FREE = { { value = "one", text = "One slot with a count" }, { value = "all", text = "Show every free slot" }, { value = "none", text = "Hide them" } }
-  D.SORT_TIP = "On: B.O.A.B. sorts what you see. Off: no sections and no order. Every slot shows where it is, free ones too, and items go wherever you drag them. B.O.A.B. never moves your items either way."
+  D.SORT_TIP = "On: everything is kept sorted. Off: items stay where you put them. The Sort button by the search box (its switch is below) sorts them when you press it. B.O.A.B. never moves your items either way."
 
   -- the pages ----------------------------------------------------------------------------------------
   local make = {}
@@ -3657,8 +3715,8 @@ do
   end
   function make.Layout(p)
     choice(p, "Layout", D.LAYOUTS, D.layout, D.setLayout)
-    note(p, "Sorting is off: every slot shows where it is, so drag your items wherever you like. Your sections come back when you turn it on.", 32, function() local c = cfg(); return c.noSort and not c.split and (c.group or c.groupWas) end)
-    note(p, "Sorting is off: every slot shows where it is, so drag your items wherever you like.", 32, function() local c = cfg(); return c.noSort and not (not c.split and (c.group or c.groupWas)) end)
+    note(p, "Sorting is off: drag your items wherever you like, they stay there. Your sections come back when you turn it on.", 32, function() local c = cfg(); return c.noSort and not c.split and (c.group or c.groupWas) end)
+    note(p, "Sorting is off: drag your items wherever you like, they stay there.", 32, function() local c = cfg(); return c.noSort and not (not c.split and (c.group or c.groupWas)) end)
     note(p, "Your bank uses these sections:", 18, function() return D.layout() ~= "sections" and bankGroup() == "sections" end)
     sectionList(p)
     buttons(p, { { "New section...", 120, function() CS.create() end, "Make a section of your own and give it a name. Then drag items onto it, or let it fill by itself." },
@@ -3693,7 +3751,7 @@ do
     end
     buttons(p, { { "Name, colour, border...", 170, function(self) CS.menu(self, box()) end } }, box)
     head(p, "More sorting")
-    tick(p, "Reverse the order", val("desc"), put("desc"), nil, nil, val("noSort"))
+    tick(p, "Reverse the order", val("desc"), put("desc"))
     tick(p, "Keep items in place while open", val("hold"), put("hold"), "Items keep their spot until you close and open your bags again - nothing jumps around under your mouse.")
     buttons(p, { { "Order of item types...", 160, function() S:ShowBiBTypeOrder() end, "Drag the kinds of items into your own order (when sorting by Type), and pick kinds to keep at the bottom." } })
   end
@@ -3885,7 +3943,7 @@ do
     end, "Your bank follows what you pick for your bags. Turning sorting off stays its own switch.", function() return not guild() end)
     local function its() return not view().like end
     select(p, "Layout", { { value = "sections", text = "Sections" }, { value = "bag", text = "One box per bank bag" }, { value = "none", text = "One grid" } }, how("group"), mine("group"), its)
-    tick(p, "Reverse the order", how("desc"), mine("desc"), nil, its, function() return view().noSort end)
+    tick(p, "Reverse the order", how("desc"), mine("desc"), nil, its)
     select(p, "Free slots", D.FREE, function() return view().noSort and "all" or view().free or "one" end, function(v) view().free = v; bank() end, nil, function() return view().noSort end)
     tick(p, "Bank bags along the top", function() return cfg().bankBagRow ~= false end, put("bankBagRow", bank), "The bags in your bank, at a banker: add, swap or take them out, and buy the next slot.", function() return not guild() end)
     buttons(p, { { "Boxes...", 90, function(self) S.BiBBoxesMenu(self) end, "Your own boxes for sets, mats, collectables..." },
@@ -3912,7 +3970,7 @@ do
       UI:Confirm("Put every B.O.A.B. look and sorting option back to how it started?", function()
         local c = cfg()
         for k, v in pairs(DEF) do if k ~= "on" and k ~= "bankMemory" and k ~= "bankWindow" and not k:find("^open") then c[k] = copy(v) end end
-        c.ownStyle, c.ownLook = nil, nil
+        c.ownStyle, c.ownLook, c.place = nil, nil, nil
         rebuildTypeRank(); S.BiBRestyle(); HS.floatDraw(); D.refresh()
       end, "Reset")
     end } })
@@ -3923,10 +3981,10 @@ do
     local function atBank() return D.at == "Bank" end
     local function atBags() return D.at ~= "Bank" end
     tick(p, "Sorting", function() return not cfg().noSort end, function(v) cfg().noSort = not v; S.BiBOrderChanged() end, D.SORT_TIP, atBags)
-    select(p, "Sort by", SORTS, val("sort"), function(v) cfg().sort = v; S.BiBOrderChanged() end, atBags, val("noSort"))
+    select(p, "Sort by", SORTS, val("sort"), function(v) cfg().sort = v; S.BiBOrderChanged() end, atBags)
     tick(p, function() return guild() and "Sorting in the guild bank" or "Sorting in the bank" end, function() return not view().noSort end, function(v) view().noSort = not v; bank() end, D.SORT_TIP, atBank)
-    select(p, function() return view().like and "Sort by (like my bags)" or "Sort by" end, SORTS, how("sort"), mine("sort"), atBank, function() return view().noSort end)
-    tick(p, "Sort button by the search box", val("sortButton"), put("sortButton", S.BiBOrderChanged), "A button in your bags and your bank that turns sorting on and off. It never moves your items.")
+    select(p, function() return view().like and "Sort by (like my bags)" or "Sort by" end, SORTS, how("sort"), mine("sort"), atBank)
+    tick(p, "Sort button by the search box", val("sortButton"), put("sortButton", S.BiBOrderChanged), "A button in your bags and your bank that sorts what you see. It never moves your items.")
   end
 
   -- the drawer itself --------------------------------------------------------------------------------
@@ -4452,10 +4510,10 @@ local function bankRecords(who)
     for slot = 1, bag.n or 0 do
       local it = bag.items and bag.items[slot]
       if not it then
-        empties[#empties + 1] = { bag = bi, slot = slot, bagName = bag.name, empty = true, family = 0, kind = "saved" }
+        empties[#empties + 1] = { bag = bi, rb = bag.bag, slot = slot, bagName = bag.name, empty = true, family = 0, kind = "saved" }
       else
         used = used + 1
-        local r = { bag = bi, slot = slot, bagName = bag.name, id = it.id, link = it.link, count = it.count or 1, icon = it.icon,
+        local r = { bag = bi, rb = bag.bag, slot = slot, bagName = bag.name, id = it.id, link = it.link, count = it.count or 1, icon = it.icon,
           quality = it.q, bound = it.b }
         itemData(r)
         if not r.icon and r.id and GetItemIcon then local ok, t = pcall(GetItemIcon, r.id); if ok then r.icon = t end end
@@ -5396,6 +5454,13 @@ function S:RefreshBiBBank()
   local list, total, used, src, empties
   if live then list, empties, total, used = liveRecords(); src = { at = time() }
   else list, total, used, src, empties = bankRecords(who) end
+  if v.noSort then                       -- (the order the slots are drawn in, and the Sort button)
+    local all, key = {}, "bank:" .. tostring(who)
+    for _, l in ipairs({ list, empties or {} }) do for _, r in ipairs(l) do all[#all + 1] = r end end
+    if bankWin.sortNow then CS.sortSlots(key, all, setmetatable({ sort = how.sort, desc = how.desc }, { __index = c })) end
+    CS.arrange(key, all)
+  end
+  bankWin.sortNow = nil
   local pc = {}                          -- the look BiB's own slots are painted with
   for k, x in pairs(c) do pc[k] = x end
   pc.empty = v.free == "all" and "all" or "one"
@@ -5453,9 +5518,9 @@ function S:RefreshBiBBank()
   local winW = W or (fullW + c.pad * 2 + 6)
   -- tabs wrap onto more rows when they don't fit across the window
   local bagRow = S.BiBBankBagRow(live, winW)
-  S.BiBSortButton(bankWin, v.noSort, function()
+  S.BiBSortButton(bankWin, function()
     if live and combat() then S:Print("The bank can be sorted after the fight.") return end
-    v.noSort = not v.noSort; S:RefreshBiBBank(); S.BiBOptionsRefresh()
+    bankWin.sortNow = true; S:RefreshBiBBank()
   end)
   if bankWin.bagsBtn then bankWin.bagsBtn:SetAlpha(live and 1 or 0.4) end      -- (only at a banker, in your own bank)
   local tabRows, tx = 0, 10
@@ -5784,7 +5849,7 @@ local function bankSortMenu(anchor)
   local off = v.noSort and true or false
   local function redo() S:RefreshBiBBank(); S.BiBOptionsRefresh() end
   local function own1(k, x) return function() if k == "group" and x == h.group then redo() return end; S.BiBBankOwn(v, k); if x == "sections" then v.noSort = false end; v[k] = x; redo() end end
-  local items = { { text = "Sorting", checked = not off, tip = "On: B.O.A.B. sorts what you see. Off: no sections and no order, every slot shows where it is and items go wherever you drag them. Your boxes and tabs stay either way, and your bags have their own switch.",
+  local items = { { text = "Sorting", checked = not off, tip = "On: everything is kept sorted. Off: items stay where you put them. The Sort button by the search box sorts them when you press it. Your boxes and tabs stay either way, and your bags have their own switch.",
     func = function() v.noSort = not off; redo() end }, S.BiBSortButtonRow() }
   if not isGuildView() then
     items[#items + 1] = { text = "Layout and sorting like my bags", checked = v.like, tip = "The bank follows what you pick for your bags.", func = function()
@@ -7986,7 +8051,7 @@ local function drawTypes()
     row.bot:SetChecked(bot[id] and true or false)
     row.n:SetAlpha(bot[id] and 0.6 or 1)
   end
-  twin.note:SetText(cfg().noSort and "|cffffd100Sorting is off: this does nothing until you turn it on.|r" or cfg().sort == "type" and "|cff888888Sorting by type now.|r"
+  twin.note:SetText(cfg().noSort and cfg().sort == "type" and "|cff888888Used when you press Sort.|r" or cfg().sort == "type" and "|cff888888Sorting by type now.|r"
     or "|cffffd100The order only applies when B.O.A.B. sorts by Type.|r  |cff888888\"Bottom\" always applies.|r")
 end
 function S:ShowBiBTypeOrder()
