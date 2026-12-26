@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 45) end
+if S.ModuleRev then S:ModuleRev("BiB", 46) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -34,8 +34,8 @@ local DEF = {
   bg = "theme", bgColor = { 0.06, 0.06, 0.07 }, bgAlpha = 0.94, edgeColor = { 0.32, 0.32, 0.36 }, edgeTheme = true,
   slot = "theme", slotColor = { 0.13, 0.13, 0.15 }, slotAlpha = 0.9, round = 0,
   -- sorting
-  sortButton = false,                -- a button by the search box that flips Self Sorting (rev 41)
-  noSort = false,                    -- Self Sorting: items stay in your bags' own order, in any layout (rev 38 / 44)
+  sortButton = false,                -- a button by the search box that turns sorting on and off (rev 41)
+  noSort = false,                    -- sorting off: items stay in your bags' own order, in any layout (rev 38 / 44)
   sort = "type", desc = false, group = true, flow = true, headers = true, split = false,
   empty = "one", reagentSplit = true, reagentColor = { 0.25, 0.75, 0.45 }, newFirst = true, junkLast = true, cats = {},
   -- show
@@ -78,7 +78,7 @@ local function cfg()
   if b.groupWas and not b.noSort then b.groupWas = nil; if not b.split then b.group = true end end
   if b.newFirst == false then b.newFirst = true; b.cats = type(b.cats) == "table" and b.cats or {}; b.cats.new = false end      -- (one tick for new items now)
   if b.junkLast == false then b.junkLast = true end
-  if b.sort == "bag" then b.sort, b.noSort = "type", true end      -- (the "Bag order" sort: Self Sorting)
+  if b.sort == "bag" then b.sort, b.noSort = "type", true end      -- (the "Bag order" sort: sorting off)
   return b
 end
 S.BiBConfig = cfg
@@ -875,7 +875,7 @@ local function key(r, mode)
   if v == nil then v = primary(r, mode); k[mode] = v end
   return v
 end
--- Self Sorting (rev 38, any layout since rev 44): the same settings, but items stay in the order of their
+-- Sorting off (rev 38, any layout since rev 44; called Self Sorting until rev 46): the same settings, but items stay in the order of their
 -- slots. Without sections every slot is where it is in the bags, free ones too (or hidden): `spots`.
 function S.BiBPlain(c)
   local g = c.group and not c.split
@@ -1042,6 +1042,7 @@ S.BiBSections = sections
 local QNAMES = { poor = 0, grey = 0, gray = 0, common = 1, white = 1, uncommon = 2, green = 2, rare = 3, blue = 3, epic = 4, purple = 4, legendary = 5, orange = 5, artifact = 6, heirloom = 7 }
 local function matches(r, q)
   if r.empty then return false end
+  if r.name and r.name:lower() == q then return true end       -- (its whole name: words like "new" in it mean nothing else then)
   for word in q:gmatch("%S+") do
     local hit = false
     local op, num = word:match("^ilvl([<>=])(%d+)$")
@@ -1438,16 +1439,19 @@ local function searchText() return (win and win.search and win.search:GetText() 
 
 local function dimAll()
   local q = searchText()
+  local lit = CS.find and CS.find.lit
   for _, b in pairs(btns) do
     local r = b.rec
     if b:IsShown() and r then
       local dim = false
       if q ~= "" then dim = not matches(r, q) end
+      if lit then dim = r.empty or not r.name or (r.id or "?") .. ":" .. r.name ~= lit end      -- (picked in the search's list, rev 46)
       if hoverBag ~= nil and r.bag ~= hoverBag then dim = true end
       b.bibDim:SetShown(dim)
     end
   end
   CS.dim(q, hoverBag)
+  if CS.find then CS.find.draw() end
 end
 
 local HS = {}             -- the hearthstone's own button (filled in below, before layout)
@@ -1885,7 +1889,7 @@ do
     end
     local out = {}
     local c = cfg()
-    local keep = c.noSort and (c.split or not c.group) and c.empty ~= "none"      -- (Self Sorting, no sections: a dim picture stays in its place)
+    local keep = c.noSort and (c.split or not c.group) and c.empty ~= "none"      -- (sorting off, no sections: a dim picture stays in its place)
     for _, r in ipairs(list) do
       if not gone[r] then out[#out + 1] = r
       elseif keep or CS.boxHas(r) then out[#out + 1] = { bag = r.bag, slot = r.slot, family = r.family, cat = r.cat, icon = r.icon, name = r.name, onBar = true } end
@@ -3085,18 +3089,18 @@ local function restorePos()
   end
 end
 
--- The sort button by the search box (rev 41, user 2026-12-25): one click flips Self Sorting. It only changes what the window shows; nothing is moved in your bags or bank.
+-- The sort button by the search box (rev 41, user 2026-12-25): one click turns sorting on or off. It only changes what the window shows; nothing is moved in your bags or bank.
 function S.BiBSortButton(w, off, flip)
   local on = cfg().sortButton and true or false
   local b = w.quickSort
   if on and not b then
     b = UI:Button(w, "Sort", 96, 20, function() if w.quickFlip then w.quickFlip() end end,
-      "Switch between B.O.A.B.'s sorting and Self Sorting, where items stay where you drag them. Nothing is moved in your bags or bank.")
+      "Turn sorting on or off. Off: your items stay in the order of your bags. Nothing is moved in your bags or bank.")
     b:SetPoint("TOPRIGHT", -10, -(HEAD + 6))
     w.quickSort = b
   end
   w.quickFlip = flip
-  if b then b:SetShown(on); if on then b:SetText(off and "Sort" or "Self Sorting") end end
+  if b then b:SetShown(on); if on then b:SetText(off and "Sorting: off" or "Sorting: on") end end
   if w.search and w.quickOn ~= on then
     w.quickOn = on
     w.search:ClearAllPoints()
@@ -3105,7 +3109,7 @@ function S.BiBSortButton(w, off, flip)
 end
 function S.BiBSortButtonRow()
   local c = cfg()
-  return { text = "Show a sort button", checked = c.sortButton, tip = "A button by the search box, in your bags and your bank, that flips Self Sorting. It never moves your items.",
+  return { text = "Show a sort button", checked = c.sortButton, tip = "A button by the search box, in your bags and your bank, that turns sorting on and off. It never moves your items.",
     func = function() c.sortButton = not c.sortButton; S.BiBOrderChanged() end }
 end
 
@@ -3113,7 +3117,7 @@ local function sortMenu(self)
   local c = cfg()
   local off = c.noSort and true or false
   local D = S.BiBDrawer
-  local items = { { text = "Self Sorting", checked = off, tip = D.SELF_TIP, func = function() c.noSort = not off; S.BiBOrderChanged() end },
+  local items = { { text = "Sorting", checked = not off, tip = D.SORT_TIP, func = function() c.noSort = not off; S.BiBOrderChanged() end },
     S.BiBSortButtonRow(), { text = "Show my items as", title = true } }
   for _, l in ipairs(D.LAYOUTS) do
     items[#items + 1] = { text = l.text, tip = l.tip, checked = D.layout() == l.value, func = function() D.setLayout(l.value) end }
@@ -3189,6 +3193,7 @@ local function build(hidden)
     if PlaySound and SOUNDKIT and SOUNDKIT.IG_BACKPACK_CLOSE then PlaySound(SOUNDKIT.IG_BACKPACK_CLOSE) end
   end)
   if S.BiBOnBuild then pcall(S.BiBOnBuild, win) end
+  CS.find.attach()
   -- new-item glow pulse, and catch-up refreshes
   local acc, t = 0, 0
   win:HookScript("OnUpdate", function(_, el)
@@ -3562,7 +3567,7 @@ do
     { value = "bag", text = "One box per bag", w = 116, tip = "Each of your bags in a box of its own." },
     { value = "none", text = "One grid", w = 72, tip = "Everything together." } }
   D.FREE = { { value = "one", text = "One slot with a count" }, { value = "all", text = "Show every free slot" }, { value = "none", text = "Hide them" } }
-  D.SELF_TIP = "On: your items stay where you drag them, in any layout, and Sort by waits. Off: B.O.A.B. sorts what you see. It never moves your items either way."
+  D.SORT_TIP = "On: B.O.A.B. sorts what you see. Off: your items stay in the order of your bags, in any layout. It never moves your items either way."
 
   -- the pages ----------------------------------------------------------------------------------------
   local make = {}
@@ -3754,6 +3759,8 @@ do
 
   function make.Window(p)
     tick(p, "Search box", val("search"), put("search"))
+    tick(p, "List what the search finds", function() return cfg().findList ~= false end, put("findList"),
+      "While you type: what's in your bags, your bank and on your other characters, with a way to the bank (EverArrow) and orders to your characters (AltOrders).", val("search"))
     tick(p, "My bags along the top", val("bagBar"), function(v) cfg().bagBar = v; if not v then onlyBag = nil end; bags() end, "Hover a bag to light up its slots, click it to see only that bag.")
     tick(p, "Free slots count", val("free"), put("free"))
     tick(p, "Gold", val("gold"), put("gold"))
@@ -3850,7 +3857,7 @@ do
       local b = view()
       if v then b.like = true else S.BiBBankOwn(b) end
       bank()
-    end, "Your bank follows what you pick for your bags. Self Sorting stays its own switch.", function() return not guild() end)
+    end, "Your bank follows what you pick for your bags. Turning sorting off stays its own switch.", function() return not guild() end)
     local function its() return not view().like end
     select(p, "Layout", { { value = "sections", text = "Sections" }, { value = "bag", text = "One box per bank bag" }, { value = "none", text = "One grid" } }, how("group"), mine("group"), its)
     tick(p, "Reverse the order", how("desc"), mine("desc"), nil, its, function() return view().noSort end)
@@ -3890,11 +3897,11 @@ do
   local function pins(p)
     local function atBank() return D.at == "Bank" end
     local function atBags() return D.at ~= "Bank" end
-    tick(p, "Self Sorting", val("noSort"), function(v) cfg().noSort = v; S.BiBOrderChanged() end, D.SELF_TIP, atBags)
+    tick(p, "Sorting", function() return not cfg().noSort end, function(v) cfg().noSort = not v; S.BiBOrderChanged() end, D.SORT_TIP, atBags)
     select(p, "Sort by", SORTS, val("sort"), function(v) cfg().sort = v; S.BiBOrderChanged() end, atBags, val("noSort"))
-    tick(p, function() return guild() and "Self Sorting in the guild bank" or "Self Sorting in the bank" end, function() return view().noSort end, function(v) view().noSort = v; bank() end, D.SELF_TIP, atBank)
+    tick(p, function() return guild() and "Sorting in the guild bank" or "Sorting in the bank" end, function() return not view().noSort end, function(v) view().noSort = not v; bank() end, D.SORT_TIP, atBank)
     select(p, function() return view().like and "Sort by (like my bags)" or "Sort by" end, SORTS, how("sort"), mine("sort"), atBank, function() return view().noSort end)
-    tick(p, "Sort button by the search box", val("sortButton"), put("sortButton", S.BiBOrderChanged), "A button in your bags and your bank that flips Self Sorting. It never moves your items.")
+    tick(p, "Sort button by the search box", val("sortButton"), put("sortButton", S.BiBOrderChanged), "A button in your bags and your bank that turns sorting on and off. It never moves your items.")
   end
 
   -- the drawer itself --------------------------------------------------------------------------------
@@ -4245,6 +4252,7 @@ local function recordBank()
     st.chars[key] = mine
   end
   if #acct.bags > 0 then st.account = acct end
+  if CS.find then CS.find.refresh() end
   if bankWin and bankWin:IsShown() then S:RefreshBiBBank() end
 end
 S.BiBRecordBank = recordBank
@@ -4523,7 +4531,7 @@ local function bcfg()
   return c[vk], c[bk]
 end
 S.BiBBankView = bcfg
--- "like my bags" (rev 44): the layout, the order and its direction are the bags'. Self Sorting is always the bank's own
+-- "like my bags" (rev 44): the layout, the order and its direction are the bags'. Sorting on or off is always the bank's own
 function S.BiBBankHow(v)
   if not v.like then return v end
   local c = cfg()
@@ -4633,7 +4641,7 @@ local function groupItems(items, v, c)
   for k, x in pairs(c) do vc[k] = x end
   vc.sort, vc.desc = v.sort, v.desc
   vc.split, vc.reagentSplit, vc.empty = false, false, "none"
-  vc.plain = v.noSort and true or nil      -- Self Sorting: slot by slot, in any layout
+  vc.plain = v.noSort and true or nil      -- sorting off: slot by slot, in any layout
   if v.group == "sections" then vc.group = true; return sections(items, vc) end
   local out, by = {}, {}
   for _, r in ipairs(items) do
@@ -5508,7 +5516,7 @@ function S:RefreshBiBBank()
   if active.box then
     drawGrid(groupItems(inBox[active.box], how, c), 0, true)
   else
-    -- Self Sorting without sections: free slots stay between the items, where they are
+    -- sorting off, without sections: free slots stay between the items, where they are
     local spots = rest
     local spot = v.noSort and how.group ~= "sections"
     if spot and v.free ~= "none" and empties then
@@ -5746,7 +5754,7 @@ local function bankSortMenu(anchor)
   local off = v.noSort and true or false
   local function redo() S:RefreshBiBBank(); S.BiBOptionsRefresh() end
   local function own1(k, x) return function() S.BiBBankOwn(v, k); v[k] = x; redo() end end
-  local items = { { text = "Self Sorting", checked = off, tip = "On: items stay in the slot they have in the bank, in any layout. Off: B.O.A.B. sorts what you see. Your boxes and tabs stay either way, and your bags have their own switch.",
+  local items = { { text = "Sorting", checked = not off, tip = "On: B.O.A.B. sorts what you see. Off: items stay in the slot they have in the bank, in any layout. Your boxes and tabs stay either way, and your bags have their own switch.",
     func = function() v.noSort = not off; redo() end }, S.BiBSortButtonRow() }
   if not isGuildView() then
     items[#items + 1] = { text = "Layout and sorting like my bags", checked = v.like, tip = "The bank follows what you pick for your bags.", func = function()
@@ -6231,16 +6239,19 @@ do
     GameTooltip:Show()
   end
   local hooked
+  function CS.open(x)
+    if not hooked then
+      hooked = true
+      S.BiBBuild():HookScript("OnHide", function(self) if not self:IsShown() and next(CS.opened) then wipe(CS.opened); layoutDirty = true end end)
+    end
+    CS.opened[x.id] = true
+  end
   local function click(f, btn)
     local x = f.x
     if btn == "RightButton" then CS.menu(f, x) return end
     if f.card then
       if dropIn(x) then return end
-      if not hooked then
-        hooked = true
-        S.BiBBuild():HookScript("OnHide", function(self) if not self:IsShown() and next(CS.opened) then wipe(CS.opened); layoutDirty = true end end)
-      end
-      CS.opened[x.id] = true
+      CS.open(x)
     elseif CS.opened[x.id] then CS.opened[x.id] = nil
     else return end
     GameTooltip:Hide()
@@ -6465,6 +6476,467 @@ do
     items[#items + 1] = { text = "All settings...", func = function() S.BiBDrawer.bagKey = x.bag; S:ShowBiBOptions("Layout") end }
     items[#items + 1] = { text = "Remove this box", tip = "Its items go back to their usual sections.", func = function() CS.delete(x) end }
     UI:Menu(anchor, items)
+  end
+end
+
+---------------------------------------------------------------------------
+-- The search's drop-down (rev 46, user 2026-12-25: "When you search at top of bag populate a drop down and if it
+-- finds it click it and it will highlight it in your bag, if it is in your bank, show it in the list and offer
+-- button to guide you to the bank (if everarrow is installed) and if not in that characters bank or bag it should
+-- also populate results from other characters and their banks on the same realm/ruleset, if on another character
+-- and AltOrders is installed populate a button to create order").
+-- What you own is read from the bags and from what B.O.A.B. remembers (S.BiBBankStore). Plain frames only; nothing is
+-- moved, and the slot buttons aren't touched: the glow is a frame of its own hung over them.
+---------------------------------------------------------------------------
+do
+  local F = {}
+  CS.find = F
+  S.BiBFind = F
+  local ROW, SHOW, SOURCE, LIT = 26, 10, "B.O.A.B.", 10
+  local box, rows, lines, offset = nil, {}, {}, 0
+  local index, stale, known, ordered, asked = nil, true, {}, {}, {}
+  local function query() return (win and win.search and win.search:GetText() or ""):lower():gsub("^%s+", ""):gsub("%s+$", "") end
+  local function num(n) return BreakUpLargeNumbers and BreakUpLargeNumbers(n) or tostring(n) end
+  local function realmOf(k) return k and k:match("^[^%-]+%-(.*)$") or "?" end
+
+  -- one entry per item and place: { key, name, r = a record of it, n, free = how many of them can be mailed, who, where }
+  local function put(by, list, r, where, who)
+    local name = r.name
+    if not name and r.link then name = r.link:match("|h%[(.-)%]|h"); r.name = name end
+    if not name or name == "" then return end
+    local key = (r.id or "?") .. ":" .. name
+    local k = where .. "/" .. (who or "") .. "/" .. key
+    local e = by[k]
+    if not e then e = { key = key, name = name, low = name:lower(), r = r, n = 0, free = 0, where = where, who = who }; by[k] = e; list[#list + 1] = e end
+    local n = r.count or 1
+    e.n = e.n + n
+    if not r.bound then e.free = e.free + n end
+  end
+  -- (what the game says about an item is asked for once)
+  local FIELDS = { "name", "ilvl", "typ", "sub", "maxStack", "equipLoc", "price", "classID", "subID" }
+  local function saved(it)
+    local r = { id = it.id, link = it.link, count = it.count or 1, icon = it.icon, quality = it.q, bound = it.b }
+    local k = it.link or it.id
+    if not k then return r end
+    local d = known[k]
+    if not d then
+      -- (not loaded yet: asked for three times at most, and the bags don't have to be laid out again for it)
+      local was = missing
+      if (asked[k] or 0) < 3 then
+        asked[k] = (asked[k] or 0) + 1
+        itemData(r)
+        if not r.name then F.pending = true end
+      end
+      missing = was
+      if r.name then known[k] = r end
+    else for _, f in ipairs(FIELDS) do r[f] = d[f] end end
+    r.quality = r.quality or 1
+    r.quest = r.classID == 12
+    return r
+  end
+  local function records(by, list, src, where, who)
+    for _, bag in ipairs(type(src) == "table" and type(src.bags) == "table" and src.bags or {}) do
+      if bag.bag ~= KEYRING_ID then for _, it in pairs(bag.items or {}) do if type(it) == "table" then put(by, list, saved(it), where, who) end end end
+    end
+  end
+  local function build()
+    local by, list = {}, {}
+    local st, me = bankStore(), charKey()
+    local mine = st.chars[me or ""]
+    F.pending = nil
+    F.left, F.noBank = 0, not (mine and mine.bags)
+    for _, r in ipairs((S.BiBScan(true))) do if not r.empty then put(by, list, r, "bags", me) end end
+    if mine then records(by, list, mine, "bank", me) end
+    records(by, list, st.account, "bank", "account")
+    -- your other characters: the same realm and the same ruleset
+    local rules = S.BiBRulesOf(me, mine)
+    for k, r in pairs(st.chars) do
+      if k ~= me and type(r) == "table" and realmOf(k) == realmOf(me) and (r.inv or r.bags) then
+        local theirs = S.BiBRulesOf(k, r)
+        if theirs == rules then
+          records(by, list, r.inv, "bags", k)
+          records(by, list, r, "bank", k)
+        elseif theirs == nil or rules == nil then F.left = F.left + 1 end
+      end
+    end
+    index, stale = list, false
+  end
+
+  local function order(q)
+    return function(a, b)
+      local x, y = a.low:sub(1, #q) == q, b.low:sub(1, #q) == q
+      if x ~= y then return x end
+      if (a.r.quality or 1) ~= (b.r.quality or 1) then return (a.r.quality or 1) > (b.r.quality or 1) end
+      if a.name ~= b.name then return a.name < b.name end
+      if a.n ~= b.n then return a.n > b.n end
+      if a.who ~= b.who then return (a.who or "") < (b.who or "") end
+      return a.where < b.where
+    end
+  end
+  local function ago1(e) local r = bankStore().chars[e.who]; r = r and (e.where == "bags" and r.inv or r); return r and r.at and S.BiBAgo(r.at) end
+  -- the lines to show for what's typed
+  local function collect(q)
+    if stale or not index then build() end
+    local bags, bank, others, rest, have = {}, {}, {}, {}, {}
+    for _, e in ipairs(index) do
+      if S.BiBMatches(e.r, q) then
+        if e.who == charKey() or e.who == "account" then
+          have[e.key] = true
+          local t = e.where == "bags" and bags or bank
+          t[#t + 1] = e
+        else rest[#rest + 1] = e end
+      end
+    end
+    local more = 0
+    for _, e in ipairs(rest) do if F.all or not have[e.key] then others[#others + 1] = e else more = more + 1 end end
+    lines = {}
+    local function part(title, l)
+      if #l == 0 then return end
+      table.sort(l, order(q))
+      lines[#lines + 1] = { head = title }
+      for _, e in ipairs(l) do lines[#lines + 1] = { e = e } end
+    end
+    part("In your bags", bags)
+    part("In your bank", bank)
+    part("On your other characters", others)
+    if #lines == 0 then lines[1] = { note = "Nothing found on any of your characters." } end
+    if more > 0 then lines[#lines + 1] = { more = "Show " .. more .. " more on your other characters" } end
+    if F.noBank then lines[#lines + 1] = { note = "Your bank isn't known yet: visit a banker once." } end
+    if F.left > 0 then lines[#lines + 1] = { note = F.left .. (F.left == 1 and " character is" or " characters are") .. " left out until you log in on " .. (F.left == 1 and "it" or "them") .. " once." } end
+    return bags, bank, others
+  end
+
+  -- the way to the nearest banker (EverArrow) ---------------------------------------------------------
+  local function arrow() local e = rawget(_G, "EverArrow"); return type(e) == "table" and type(e.SetTarget) == "function" and type(e.Data) == "table" and e or nil end
+  function F.guiding()
+    local e = arrow()
+    local t = e and e.Targets and e:Targets()
+    t = type(t) == "table" and t[SOURCE]
+    return t and not t.done and true or false
+  end
+  local function banker(e)
+    local D = e.Data
+    if not D:Load() then return nil, "EverArrow needs ForeverDB to find a bank." end
+    local here = D:PlayerPos()
+    if not here then return nil, "The game doesn't say where you are in here. Try again outside." end
+    -- EyeKneed knows the bankers best (which of them you can use, how long the way is)
+    local eye = rawget(_G, "EyeKneed")
+    if type(eye) == "table" and eye.ready and type(eye.Catalog) == "table" and eye.Catalog.Get then
+      local ok, l = pcall(function() if eye.Data and eye.Data.Load then eye.Data:Load() end return eye.Catalog:Get("bank").find(here) end)
+      local c = ok and type(l) == "table" and l[1]
+      if type(c) == "table" and type(c.pt) == "table" and c.id then return { id = c.id, name = c.name, pt = c.pt } end
+    end
+    local db, side = D.db, clean(UnitFactionGroup and (UnitFactionGroup("player")))
+    side = side == "Alliance" and "A" or side == "Horde" and "H" or nil
+    local best, bd, far = nil, nil, {}
+    for id, s in pairs(type(db.nsvc) == "table" and db.nsvc or {}) do
+      if type(s) == "string" and s:find("b", 1, true) and not (db.nevent and db.nevent[id]) then
+        local f = D:Faction(id)
+        if type(f) ~= "string" or not side or f:find(side, 1, true) then
+          local n = D:NPC(id)
+          for _, p in ipairs(D:Points("c" .. id)) do
+            local c = { id = id, name = n and n[1] or "Banker", pt = p }
+            if p.i == here.i then
+              local d = D.Dist(here, p) + (D.CanWalk and not D.CanWalk(here, p) and 1e6 or 0) + (type(f) ~= "string" and 300 or 0)
+              if not bd or d < bd then best, bd = c, d end
+            else
+              local near = false
+              for _, o in ipairs(far) do if D.Dist(o.pt, p) < 300 then near = true break end end
+              if not near then far[#far + 1] = c end
+            end
+          end
+        end
+      end
+    end
+    if not best then
+      for _, c in ipairs(far) do                             -- (another continent: how long the trip takes)
+        local ok, t = pcall(function() return e.Travel:Estimate(here, c.pt) end)
+        t = ok and tonumber(t) or 1e9
+        if not bd or t < bd then best, bd = c, t end
+      end
+    end
+    return best, "No bank is known for you."
+  end
+  function F.stop() local e = arrow(); if e and e.ClearTarget and F.guiding() then pcall(e.ClearTarget, e, SOURCE) end end
+  local told
+  local function guide()
+    local e = arrow()
+    if not e then return end
+    if F.guiding() then F.stop() return end
+    local ok, b, why = pcall(banker, e)
+    if not ok then b, why = nil, "EverArrow couldn't find a bank." end
+    if not b then S:Print(why) return end
+    -- (stopped or reached before: without this the same place again would stay finished)
+    if e.ClearTarget then pcall(e.ClearTarget, e, SOURCE) end
+    local pt = {}
+    for k, v in pairs(b.pt) do pt[k] = v end
+    local ok2, done, why2 = pcall(e.SetTarget, e, { source = SOURCE, pt = pt, title = "Bank: " .. b.name, key = "c" .. b.id, npcName = b.name,
+      icon = "Interface\\Icons\\INV_Misc_Bag_07", priority = 80 })
+    if ok2 and done then
+      local ok3, now = pcall(function() return e:GetTarget() end)
+      local other = ok3 and type(now) == "table" and now.source ~= SOURCE
+      S:Print(other and "EverArrow leads you to the bank (" .. b.name .. ") after what it's leading you to now." or "EverArrow leads you to " .. b.name .. ".")
+      if not told and e.RegisterCallback then                -- (stopped there, or you've arrived)
+        told = true
+        for _, w in ipairs({ "STOPPED", "ARRIVED", "TARGET_CHANGED" }) do pcall(e.RegisterCallback, e, w, function() F.refresh() end) end
+      end
+    else S:Print("EverArrow can't lead there" .. (type(why2) == "string" and ": " .. why2 or "") .. ".") end
+  end
+  function F.guide() guide(); F.refresh() end
+  S:On("BANKFRAME_OPENED", function() F.stop(); F.refresh() end)
+  S:On("BANKFRAME_CLOSED", function() F.refresh() end)
+
+  -- an order for something another character has (AltOrders) ---------------------------------------------
+  -- AltOrders.Fetch{ item, n, name, class } -> true / false, why: that character mails it to the one you're on
+  local function alt() local a = rawget(_G, "AltOrders"); return type(a) == "table" and a or nil end
+  function F.order(e, n)
+    local a = alt()
+    if not a or type(a.Fetch) ~= "function" then return end
+    n = math.max(1, math.min(e.free, math.floor(tonumber(n) or e.free)))
+    local r = bankStore().chars[e.who]
+    local who = (S.Short and S.Short(e.who)) or e.who
+    local ok, done, why = pcall(a.Fetch, { item = tonumber(e.r.id), n = n, name = who, class = r and r.class })
+    if ok and done then
+      ordered[e.where .. "/" .. e.who .. "/" .. e.key] = e.n        -- (until that character has another number of them)
+      S:Print("Ordered: " .. n .. " x " .. e.name .. " from " .. who .. ".")
+    else S:Print("AltOrders didn't take the order" .. (ok and type(why) == "string" and ": " .. why or "") .. ".") end
+    F.refresh()
+  end
+
+  -- showing where it is --------------------------------------------------------------------------------
+  local glows, ng = {}, 0
+  local fx
+  local function litSlots()
+    local out = {}
+    for _, b in pairs(btns) do
+      local r = b.rec
+      if r and not r.empty and b:IsShown() and r.name and (r.id or "?") .. ":" .. r.name == F.lit then out[#out + 1] = b end
+    end
+    return out
+  end
+  -- called at the end of every layout / repaint (dimAll)
+  function F.draw()
+    for i = 1, ng do glows[i]:Hide() end
+    ng = 0
+    if not F.lit then return end
+    for _, b in ipairs(litSlots()) do
+      ng = ng + 1
+      local g = glows[ng]
+      if not g then
+        g = CreateFrame("Frame", nil, win.content); glows[ng] = g
+        g:EnableMouse(false)
+        g.set = COL.glowSet(g)
+      end
+      g:SetParent(b:GetParent())                             -- (the active bar's tiles aren't in the scrolling part)
+      g:SetFrameLevel(b:GetFrameLevel() + 6)
+      g:ClearAllPoints(); g:SetAllPoints(b)
+      g.set:Look("both", 8, b.bibRound or cfg().round, b:GetWidth() or cfg().size)
+      local c = TH().gold
+      g.set:Color(c[1], c[2], c[3], 1); g.set:SetShown(true)
+      g:Show()
+    end
+  end
+  function F.unlight() if F.lit then F.lit = nil; dimAll() end end
+  function F.light(e)
+    F.lit, F.litFor = e.key, 0
+    if onlyBag ~= nil then onlyBag = nil end
+    -- in a bag shown as a card: its slots
+    for _, r in ipairs((S.BiBScan(true))) do
+      if not r.empty and r.name and (r.id or "?") .. ":" .. r.name == e.key then
+        local x = CS.boxFor(r)
+        if x and CS.carded[x.id] then CS.open(x) end
+      end
+    end
+    S:RefreshBiB(true)
+    dimAll()
+    -- down (or up) to the first one
+    local top = win.content:GetTop()
+    local y
+    for _, b in ipairs(litSlots()) do
+      local t = b:GetTop()
+      if t and top and top - t > -1 and (not y or top - t < y) then y = top - t end
+    end
+    if y then
+      local at, h, size = win.scroll:GetVerticalScroll() or 0, win.scroll:GetHeight() or 0, cfg().size
+      if (y < at or y + size > at + h) then win.scroll:SetVerticalScroll(math.max(0, math.min(win.scrollMax or 0, y - h / 3))) end
+    end
+    if not fx then
+      fx = CreateFrame("Frame", nil, win)
+      fx:SetScript("OnUpdate", function(_, el)
+        if not F.lit then return end
+        F.litFor = F.litFor + el
+        if F.litFor > LIT then F.unlight() return end
+        local a = 0.6 + 0.4 * math.sin(F.litFor * 6)
+        for i = 1, ng do glows[i]:SetAlpha(a) end
+      end)
+    end
+  end
+  -- the bank window on that character's bank or bags, with everything else dimmed
+  local function showBank(e)
+    S:ShowBiBBank(e.where == "bags" and "bags:" .. e.who or e.who)
+    local v = S.BiBBankView()
+    local bx = S.BiBBankBoxOf(e.r)
+    local tab = bx and bx.mode == "tab" and bx.id or "main"
+    if v.tab ~= tab then v.tab = tab; S:RefreshBiBBank() end
+    if bankWin and bankWin.search then bankWin.search:SetText(e.name) end
+  end
+  function F.pick(e)
+    F.hide()
+    if win and win.search then win.search:ClearFocus() end
+    if e.where == "bags" and e.who == charKey() then F.light(e) else showBank(e) end
+  end
+
+  -- the list -------------------------------------------------------------------------------------------
+  local function place(e)
+    if e.who == "account" then return "Warband bank" end
+    local own1 = e.who == charKey()
+    if own1 then return e.where == "bank" and "|cff888888" .. (bankOpen and "bank" or "bank, " .. (ago1(e) or "")) .. "|r" or "" end
+    local r = bankStore().chars[e.who]
+    return "|cff" .. (S.ClassHex and S.ClassHex(r and r.class) or "ffffff") .. ((S.Short and S.Short(e.who)) or e.who) .. "|r |cff888888" .. (e.where == "bank" and "bank" or "bags") .. "|r"
+  end
+  -- what the button on its right does: text, function(shift), tip, off
+  local function action(e)
+    if e.who == charKey() or e.who == "account" then
+      if e.where == "bank" and not bankOpen and arrow() then
+        if F.guiding() then return "Stop", F.guide, "EverArrow stops leading you to the bank." end
+        return "Guide me", F.guide, "EverArrow leads you to the nearest bank."
+      end
+      return
+    end
+    local a = alt()
+    if not a then return end
+    if e.free == 0 then return "Order", nil, "It's soulbound, so it can't be mailed to you.", true end
+    if type(a.Fetch) ~= "function" then return "Order", nil, "Your AltOrders can't take this kind of order yet. It needs its next update.", true end
+    if ordered[e.where .. "/" .. e.who .. "/" .. e.key] == e.n then return "Ordered", nil, "The order is in AltOrders: /ao", true end
+    return "Order", function(shift)
+      if not shift then F.order(e) return end
+      C_Timer.After(0, function() UI:Prompt("How many " .. e.name .. "? (up to " .. e.free .. ")", tostring(e.free), function(t) if tonumber(t) and tonumber(t) >= 1 then F.order(e, t) end end) end)
+    end, "AltOrders tells this character to mail you " .. (e.free == 1 and "it" or "all " .. num(e.free)) .. "." .. (e.free > 1 and " Shift-click: choose how many." or "")
+  end
+  local function newRow(i)
+    local b = CreateFrame("Button", nil, box)
+    b:SetHeight(ROW); b:SetPoint("TOPLEFT", 6, -6 - (i - 1) * ROW); b:SetPoint("RIGHT", -6, 0)
+    b.hl = b:CreateTexture(nil, "HIGHLIGHT"); b.hl:SetAllPoints()
+    b.icon = b:CreateTexture(nil, "ARTWORK"); b.icon:SetSize(20, 20); b.icon:SetPoint("LEFT", 3, 0); b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b.act = UI:Button(b, "", 70, 20, function() if b.go then b.go(IsShiftKeyDown and IsShiftKeyDown()) end end)
+    b.act:SetPoint("RIGHT", -2, 0)
+    b.act:HookScript("OnEnter", function(self)
+      if not b.tip then return end
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine(b.tip, 1, 1, 1, true); GameTooltip:Show()
+    end)
+    b.act:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    b.at = UI:Text(b, "", "small", "RIGHT"); b.at:SetWordWrap(false)
+    b.name = UI:Text(b, "", "normal"); b.name:SetWordWrap(false)
+    b.title = UI:Text(b, "", "small"); b.title:SetPoint("LEFT", 4, -3); b.title:SetPoint("RIGHT", -4, -3); b.title:SetWordWrap(false)
+    b:SetScript("OnClick", function(self)
+      local l = self.line
+      if l and l.e then F.pick(l.e) elseif l and l.more then F.all = true; F.update() end
+    end)
+    b:SetScript("OnEnter", function(self)
+      local e = self.line and self.line.e
+      if not e or not e.r.link then return end
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      pcall(GameTooltip.SetHyperlink, GameTooltip, e.r.link)
+      GameTooltip:AddLine(e.where == "bags" and e.who == charKey() and "Click: light it up in your bags" or "Click: show where it is", 0.5, 0.9, 0.5)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    rows[i] = b
+    return b
+  end
+  local function paintRows()
+    offset = math.max(0, math.min(offset, #lines - SHOW))
+    local th = TH()
+    for i = 1, math.max(SHOW, #rows) do
+      local l = i <= SHOW and lines[i + offset] or nil
+      local b = l and (rows[i] or newRow(i)) or rows[i]
+      if b then
+        b.line, b.go, b.tip = l, nil, nil
+        b:SetShown(l ~= nil)
+        if l then
+          local e = l.e
+          b.icon:SetShown(e ~= nil); b.name:SetShown(e ~= nil); b.at:SetShown(e ~= nil); b.title:SetShown(e == nil); b.act:Hide()
+          b:EnableMouse(e ~= nil or l.more ~= nil)
+          b.hl:SetColorTexture(th.gold[1], th.gold[2], th.gold[3], 0.14)
+          if e then
+            b.icon:SetTexture(e.r.icon or QMARK)
+            local text, go, tip, off = action(e)
+            if text then
+              b.go, b.tip = go, tip
+              b.act:SetText(text); b.act:SetEnabled(not off); b.act:SetAlpha(off and 0.5 or 1); b.act:Show()
+            end
+            b.at:ClearAllPoints()
+            if text then b.at:SetPoint("RIGHT", b.act, "LEFT", -6, 0) else b.at:SetPoint("RIGHT", -6, 0) end
+            b.at:SetText(place(e))
+            b.name:ClearAllPoints(); b.name:SetPoint("LEFT", 28, 0); b.name:SetPoint("RIGHT", b.at, "LEFT", -6, 0)
+            local r, g, bl = qColor(e.r.quality or 1)
+            b.name:SetTextColor(r or 1, g or 1, bl or 1)
+            b.name:SetText((e.n > 1 and "|cffffffff" .. num(e.n) .. "|r  " or "") .. e.name)
+          else
+            b.title:SetText(l.head or l.more or l.note)
+            if l.note then b.title:SetTextColor(0.55, 0.55, 0.55) else b.title:SetTextColor(th.gold[1], th.gold[2], th.gold[3]) end
+          end
+        end
+      end
+    end
+    local n = math.min(SHOW, #lines)
+    box.more:SetShown(#lines > SHOW)
+    if #lines > SHOW then box.more:SetText((offset + 1) .. " to " .. (offset + n) .. " of " .. #lines .. ", scroll for more") end
+    box:SetHeight(n * ROW + 12 + (#lines > SHOW and 16 or 0))
+  end
+  local function make()
+    box = CreateFrame("Frame", nil, win, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    box:SetFrameStrata("DIALOG"); box:SetClampedToScreen(true); box:EnableMouse(true); box:EnableMouseWheel(true); box:Hide()
+    UI:Skin(box, function(self, th) UI.Flat(self, th.bg, 0.98, th.edge, 1) end)
+    box.more = UI:Text(box, "", "small", "CENTER"); box.more:SetPoint("BOTTOM", 0, 6); box.more:SetTextColor(0.55, 0.55, 0.55)
+    box:SetScript("OnMouseWheel", function(_, d) offset = offset - d * 3; paintRows() end)
+    -- a click anywhere else puts it away; what you typed stays
+    pcall(box.RegisterEvent, box, "GLOBAL_MOUSE_DOWN")
+    box:SetScript("OnEvent", function(self) if self:IsShown() and not self:IsMouseOver() and not win.search:IsMouseOver() then F.hide() end end)
+    F.box, F.rows = box, rows
+  end
+  function F.hide() if box then box:Hide() end end
+  function F.update()
+    local q = query()
+    if #q < 2 or not cfg().search or cfg().findList == false or not win:IsShown() then F.hide() return end
+    if not box then make() end
+    if not box:IsShown() then stale = true end               -- (opened again: with what's there now)
+    F.found = { collect(q) }
+    box:ClearAllPoints(); box:SetPoint("TOPLEFT", win.search, "BOTTOMLEFT", 0, -3)
+    box:SetWidth(math.max(360, win.search:GetWidth() or 0))
+    box:Show()
+    paintRows()
+  end
+  -- something changed while it's open
+  local waiting
+  function F.refresh()
+    if waiting or not (box and box:IsShown()) then return end
+    waiting = true
+    C_Timer.After(0.3, function() waiting = nil; if box:IsShown() then stale = true; F.update() end end)
+  end
+  for _, ev in ipairs({ "BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED" }) do S:On(ev, function() F.refresh() end) end
+  S:On("GET_ITEM_INFO_RECEIVED", function() if F.pending then F.refresh() end end)
+
+  -- the search box
+  function F.attach()
+    local typed
+    win.search:HookScript("OnTextChanged", function()
+      F.unlight(); F.all, offset = nil, 0
+      if query() == "" then F.hide() return end
+      if typed then return end                               -- (a fast typist: once for a few letters)
+      typed = true
+      C_Timer.After(0.12, function() typed = nil; if win.search:HasFocus() or F.box and F.box:IsShown() then F.update() end end)
+    end)
+    win:HookScript("OnHide", function() F.hide(); F.unlight() end)
+    win.search:HookScript("OnEditFocusGained", function() F.unlight(); F.update() end)
+    win.search:HookScript("OnMouseDown", function() if win.search:HasFocus() then F.update() end end)
+    win.search:HookScript("OnEscapePressed", function() F.hide() end)
+    win.search:HookScript("OnEnterPressed", function()
+      if query() == "" or cfg().findList == false then return end
+      F.update()
+      if not (box and box:IsShown()) then return end
+      for _, l in ipairs(lines) do if l.e then F.pick(l.e) return end end
+    end)
   end
 end
 
@@ -7483,7 +7955,7 @@ local function drawTypes()
     row.bot:SetChecked(bot[id] and true or false)
     row.n:SetAlpha(bot[id] and 0.6 or 1)
   end
-  twin.note:SetText(cfg().noSort and "|cffffd100Self Sorting is on: this does nothing until you turn it off.|r" or cfg().sort == "type" and "|cff888888Sorting by type now.|r"
+  twin.note:SetText(cfg().noSort and "|cffffd100Sorting is off: this does nothing until you turn it on.|r" or cfg().sort == "type" and "|cff888888Sorting by type now.|r"
     or "|cffffd100The order only applies when B.O.A.B. sorts by Type.|r  |cff888888\"Bottom\" always applies.|r")
 end
 function S:ShowBiBTypeOrder()
