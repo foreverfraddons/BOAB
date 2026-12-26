@@ -4,10 +4,9 @@
 
 A bag addon for **World of Warcraft: Forever**. All your bags in one window - sorted, grouped and searchable - plus your bank, your other characters' bags and banks, and your guild bank, from anywhere.
 
-Works **on its own** or **inside [Command Center](https://github.com/foreverfraddons/CommandCenter)** (it shows up there as a tool, with its own tile, dock icon and settings).
-
 ## What it does
 - **One bag window** instead of the game's bags: items grouped into sections (equipment, consumables, trade goods, junk...), sorted the way you like, with a search box (name, type, quality, item level...), a bag bar, a reagent bag box and one-click junk selling. Sorting only changes how the window shows your items - nothing in your real bags is moved.
+- **Boxes for your bags:** your quiver, ammo pouch, soul bag, herb bag or any other bag in a box of its own that says when it's full or runs low - as its slots, one line with a gauge, a dial, or drawn arrows, bullets and shards.
 - **Your look:** slot size, spacing, roundness, colours, backgrounds, columns; resize the window from its corner.
 - **Bank from anywhere:** every visit to a banker is remembered, so you can look through your bank wherever you are. At the banker its own bank window replaces the game's, with **boxes and tabs** you make for sets, materials or collectables, drag-to-file, and tracked item counts along the bottom.
 - **Every character:** your other characters' bags and banks (as they were the last time you played them) and their gold - hover your gold for the total on your ruleset (Normal, PvP, Roleplay, RP-PvP, Hardcore are told apart automatically).
@@ -22,8 +21,6 @@ Works **on its own** or **inside [Command Center](https://github.com/foreverfrad
 - `/boab options` - the settings: they slide out of the side of your bags (or click the gear)
 - `/boab on` / `/boab off` - use B.O.A.B. or the game's own bags
 - `/boab minimap` - show / hide the minimap button
-
-Inside Command Center the same things are under Tools > B.O.A.B. and `/ccenter boab`, `/ccenter bank`, `/ccenter gbank`, `/ccenter glog`.
 
 ## Repository
 - `CCBOAB/` - the addon folder (install it as `Interface\AddOns\CCBOAB`).

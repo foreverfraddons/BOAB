@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 44) end
+if S.ModuleRev then S:ModuleRev("BiB", 45) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -351,6 +351,7 @@ function CS.list()
       x.items = type(x.items) == "table" and x.items or {}
       x.out = type(x.out) == "table" and x.out or {}
       x.color = type(x.color) == "table" and tonumber(x.color[3]) and x.color or { 0.9, 0.75, 0.3 }
+      if x.bag and not (type(x.bag) == "string" and x.bag:find("^[fb]%d+$")) then x.bag = nil end       -- (a box for one of your bags, rev 45)
       CAT_NAME[x.id] = x.name
     end
   end
@@ -383,7 +384,7 @@ end
 -- the section the free slots are shown in, or nil when they have their own
 function S.BiBFreeIn()
   local id = cfg().emptyWith
-  if type(id) == "string" and id ~= "empty" and (CAT_RANK[id] or CS.byId(id)) then return id end
+  if type(id) == "string" and id ~= "empty" and (CAT_RANK[id] or (CS.byId(id) and not CS.byId(id).bag)) then return id end
 end
 
 -- your section order (Options > Sections): ids top to bottom. "empty" (Free slots) is in it too
@@ -923,7 +924,7 @@ local function scan(noNew)
   c.seen = type(c.seen) == "table" and c.seen or {}
   local firstScan = not c.seenInit
   for _, bag in ipairs(bagList()) do
-    local fam = bagFamily(bag)
+    local fam = CS.family(bag)
     for slot = 1, numSlots(bag) do
       total = total + 1
       local r = { bag = bag, slot = slot, family = fam }
@@ -971,7 +972,13 @@ local function sections(list, c, onlyBag, holes)
   for _, r in ipairs(list) do
     if onlyBag == nil or r.bag == onlyBag then
       local s
-      if c.reagentSplit and reagentBag and r.bag == reagentBag and (c.split or not c.group or CAT_RANK[r.cat]) then s = sec("reagent", REAGENT_NAME, 200)
+      local bx, extra                                       -- a box for this bag (rev 45): in the bag window, in any layout
+      if holes then bx, extra = CS.boxFor(r) end
+      if bx then
+        s = mine(bx); s.bagbox = true; r.extra = extra or false
+        if not s.at and not r.extra then s.at = r.bag end
+        if c.split then s.rank = s.at or 100 elseif not c.group then s.rank = (ranks[bx.id] or 50) / 1000 end
+      elseif c.reagentSplit and reagentBag and r.bag == reagentBag and (c.split or not c.group or CAT_RANK[r.cat]) then s = sec("reagent", REAGENT_NAME, 200)
       elseif c.split then s = sec("bag" .. r.bag, bagName(r.bag), r.bag)
       elseif c.group then
         if r.empty then s = sec("empty", CAT_NAME.empty, ranks.empty or 99) else s = sec(r.cat, CAT_NAME[r.cat] or r.cat, ranks[r.cat] or 50) end
@@ -983,12 +990,12 @@ local function sections(list, c, onlyBag, holes)
           s.color = classColor()
         end
       else s = sec("all", "", 1) end
-      if r.empty and not (c.spots and c.empty == "all") then s.empties[#s.empties + 1] = r else s.items[#s.items + 1] = r end
+      if r.empty and not s.bagbox and not (c.spots and c.empty == "all") then s.empties[#s.empties + 1] = r else s.items[#s.items + 1] = r end
     end
   end
   if c.group and not c.split then
     -- your own sections show in the bags even while nothing is in them: a tile to drop items on
-    if holes and onlyBag == nil then for _, x in ipairs(CS.list()) do mine(x).hole = true end end
+    if holes and onlyBag == nil then for _, x in ipairs(CS.list()) do if not x.bag then mine(x).hole = true end end end
     -- free slots that join another section; in its place while nothing is in it
     local to, e = S.BiBFreeIn(), byId.empty
     if to and e then
@@ -997,10 +1004,13 @@ local function sections(list, c, onlyBag, holes)
   end
   table.sort(out, function(a, b) return a.rank < b.rank end)
   for _, s in ipairs(out) do
-    table.sort(s.items, function(a, b) return less(a, b, c) end)
+    table.sort(s.items, function(a, b)
+      if s.bagbox and a.extra ~= b.extra then return b.extra end        -- (what isn't in that bag goes last)
+      return less(a, b, c)
+    end)
     -- "keep at the bottom" types go after the free slots
     local bottom = {}
-    for i = #s.items, 1, -1 do if not c.plain and atBottom(s.items[i]) then table.insert(bottom, 1, table.remove(s.items, i)) end end
+    for i = #s.items, 1, -1 do if not c.plain and not s.bagbox and atBottom(s.items[i]) then table.insert(bottom, 1, table.remove(s.items, i)) end end
     s.bottom = bottom
     -- free slots: all of them, one per kind of bag (with a count), or none
     if c.empty == "all" then
@@ -1420,7 +1430,7 @@ end
 local placed = {}         -- bag:slot -> true for the buttons on screen
 local function slotSig()
   local t = {}
-  for _, bag in ipairs(bagList()) do t[#t + 1] = bag .. "=" .. numSlots(bag) end
+  for _, bag in ipairs(bagList()) do t[#t + 1] = bag .. "=" .. numSlots(bag) .. ":" .. CS.family(bag) end
   return table.concat(t, ",")
 end
 
@@ -1437,6 +1447,7 @@ local function dimAll()
       b.bibDim:SetShown(dim)
     end
   end
+  CS.dim(q, hoverBag)
 end
 
 local HS = {}             -- the hearthstone's own button (filled in below, before layout)
@@ -1446,9 +1457,10 @@ local function repaint()
   local c = cfg()
   local list, total, free = scan()
   if not HS.still(list) then return false end
+  CS.count(list)
   for _, r in ipairs(list) do
     local b = btns[r.bag .. ":" .. r.slot]
-    if not r.empty and not (b and b:IsShown()) and (onlyBag == nil or onlyBag == r.bag) then return false end
+    if not r.empty and not (b and b:IsShown()) and (onlyBag == nil or onlyBag == r.bag) and not CS.hidden(r) then return false end
   end
   for _, r in ipairs(list) do
     local b = btns[r.bag .. ":" .. r.slot]
@@ -1459,6 +1471,7 @@ local function repaint()
   end
   win.freeText:SetText(c.free and (free .. " / " .. total .. " free") or "")
   HS.text()
+  CS.redraw()
   dimAll()
   return true
 end
@@ -1875,7 +1888,7 @@ do
     local keep = c.noSort and (c.split or not c.group) and c.empty ~= "none"      -- (Self Sorting, no sections: a dim picture stays in its place)
     for _, r in ipairs(list) do
       if not gone[r] then out[#out + 1] = r
-      elseif keep then out[#out + 1] = { bag = r.bag, slot = r.slot, family = r.family, cat = r.cat, icon = r.icon, name = r.name, onBar = true } end
+      elseif keep or CS.boxHas(r) then out[#out + 1] = { bag = r.bag, slot = r.slot, family = r.family, cat = r.cat, icon = r.icon, name = r.name, onBar = true } end
     end
     return out
   end
@@ -2755,11 +2768,15 @@ local function layout()
   for _, h in ipairs(headers) do h:Hide() end
   wipe(placed)
   HS.noGhosts()
+  CS.count(list)
   local secs = sections(HS.pull(list, fullW), c, onlyBag, true)      -- the hearthstone has its own button (rev 32)
   local nh = 0
   win.names, win.nameAlpha = {}, win.nameAlpha or {}
   CS.clear()
+  secs = CS.asCards(secs, onlyBag ~= nil)
+  local baseH = hdrH
   local function place(s, x0, y0, bw)
+    local hdrH = s.bagbox and ((c.headers or CS.opened[s.custom.id]) and HDR_H or 0) or baseH
     local wide = math.max(size, bw * cell - sp)
     local tall = hdrH + math.max(1, math.ceil(#s.items / bw)) * cell - sp
     if hdrH > 0 and s.name ~= "" then
@@ -2772,8 +2789,9 @@ local function layout()
       h:SetText(s.name); h:SetTextColor(UI.C(s.color or TH().gold)); h:Show()
       if c.headerFade then
         h:SetAlpha(win.nameAlpha[s.id] or 0)
-        win.names[nh] = { fs = h, id = s.id, x = x0, y = y0, w = wide, h = tall }
+        win.names[#win.names + 1] = { fs = h, id = s.id, x = x0, y = y0, w = wide, h = tall }
       else h:SetAlpha(1) end
+      if s.bagbox then CS.strip(s, h, x0, y0, wide, c.headerFade) end
     end
     for i, r in ipairs(s.items) do
       local col, row = (i - 1) % bw, math.floor((i - 1) / bw)
@@ -2788,7 +2806,7 @@ local function layout()
         placed[r.bag .. ":" .. r.slot] = true
       end
     end
-    if s.custom then
+    if s.custom and not s.bagbox then
       -- free slots that joined it stay reachable: only the name and the items take a dropped item
       local n = #s.items
       for i, x in ipairs(s.items) do if x.empty then n = i - 1 break end end
@@ -2797,7 +2815,7 @@ local function layout()
       elseif n < bw then CS.zone(s.custom, x0, y0, n * cell - sp, hdrH + size)
       else CS.zone(s.custom, x0, y0, wide, hdrH + math.floor(n / bw) * cell - sp) end
     end
-    if #s.items == 0 then CS.hole(s.custom, x0, y0 + hdrH, size) end
+    if #s.items == 0 and not s.bagbox then CS.hole(s.custom, x0, y0 + hdrH, size) end
     return tall
   end
   -- the reagent bag gets its own bordered box at the bottom
@@ -2812,6 +2830,7 @@ local function layout()
   end
   win.classBox:Hide()
   local function boxed(s, y0)
+    if s.card then return CS.card(s, y0, fullW + 10) end
     local inset = 5
     local h = place(s, 0, y0 + inset, cols)
     local box, col = s.custom and CS.frame(edgeLines) or win.classBox, s.color or TH().gold
@@ -2840,7 +2859,7 @@ local function layout()
       y = y + boxed(s, y) + c.gap
       shelfH = 0; x = 0
      else
-      local bw = math.min(si == 1 and beside > 0 and beside or cols, math.max(#s.items, hdrH > 0 and 2 or 1))
+      local bw = math.min(si == 1 and beside > 0 and beside or cols, math.max(#s.items, s.bagbox and 6 or hdrH > 0 and 2 or 1))
       local wpx = bw * cell - sp
       if x > 0 and x + wpx > fullW + 0.5 then y = y + shelfH + c.gap; x = 0; shelfH = 0 end
       local h = place(s, x, y, bw)
@@ -3594,6 +3613,7 @@ do
         rows[i], row.id = row, id
         local x = CS.byId(id)
         local name = x and CS.label(x) or CAT_NAME[id] or id
+        if x and x.bag and not CS.stat[x.id] then name = "|cff888888" .. x.name .. " (not worn)|r" end
         if id == "class" then
           local _, cname = myClass()
           local col = classColor()
@@ -3626,6 +3646,28 @@ do
     tick(p, "Small sections side by side", val("flow"), put("flow"), "Packs little sections next to each other instead of one per row.", function() return D.layout() ~= "none" end)
     tick(p, "Reagent bag in its own box", val("reagentSplit"), put("reagentSplit"), "Keeps the reagent bag's slots apart from your other bags, inside a coloured border.")
     swatch(p, "Colour of the reagent box", val("reagentColor"), bags, val("reagentSplit"))
+    -- a box for one of your bags (rev 45)
+    local function bagKey()
+      local l = CS.bagKeys()
+      for _, o in ipairs(l) do if o.value == D.bagKey then return D.bagKey end end
+      D.bagKey = l[1] and l[1].value
+      return D.bagKey
+    end
+    local function box() return CS.boxOfKey(bagKey()) end
+    head(p, "A box for one of your bags")
+    select(p, "Which bag", CS.bagKeys, bagKey, function(v) D.bagKey = v end)
+    tick(p, "Show it in a box of its own", function() return box() ~= nil end, function(v)
+      if v then CS.addBag(bagKey()) elseif box() then CS.delete(box()) end
+      S.BiBOrderChanged()
+    end, "Your quiver, ammo pouch, soul bag, herb bag or any other bag, in every layout.")
+    choice(p, "Show it as", CS.LOOKS, function() return box() and CS.look(box()) end, function(v)
+      local x = box()
+      if x then x.look = v ~= "slots" and v or nil; CS.opened[x.id] = nil; bags() end
+    end, box)
+    for _, t in ipairs(CS.TICKS) do
+      tick(p, t[2], function() return box() and CS.isOn(box(), t) end, function(v) if box() then CS.setOn(box(), t, v) end end, t[3], function() return box() and CS.canTick(box(), t) end)
+    end
+    buttons(p, { { "Name, colour, border...", 170, function(self) CS.menu(self, box()) end } }, box)
     head(p, "More sorting")
     tick(p, "Reverse the order", val("desc"), put("desc"), nil, nil, val("noSort"))
     tick(p, "Keep items in place while open", val("hold"), put("hold"), "Items keep their spot until you close and open your bags again - nothing jumps around under your mouse.")
@@ -5797,13 +5839,13 @@ do
     local at = CS.of(r)
     local items = { { text = r.name or "Item", title = true } }
     for _, x in ipairs(CS.list()) do
-      items[#items + 1] = { text = CS.label(x), checked = x == at, func = function() CS.put(id, x) end }
+      if not x.bag then items[#items + 1] = { text = CS.label(x), checked = x == at, func = function() CS.put(id, x) end } end
     end
     items[#items + 1] = { text = "New section with this item...", func = function() CS.create(id) end }
     if at then items[#items + 1] = { text = "Take it out of " .. CS.label(at), func = function() CS.takeOut(id) end } end
     UI:Menu(anchor, items)
   end
-  local function colours(anchor, x)
+  function CS.colours(anchor, x)
     local items = { { text = "Colour of " .. CS.label(x), title = true } }
     for _, pc in ipairs(BOX_COLORS) do
       items[#items + 1] = { text = "|cff" .. hexOf(pc[2]) .. pc[1] .. "|r", func = function() x.color = { unpack(pc[2]) }; changed() end }
@@ -5833,7 +5875,7 @@ do
         if t ~= "" then x.name = t; CAT_NAME[x.id] = t; changed() end
       end) end)
     end }
-    items[#items + 1] = { text = "Colour...", func = function() later(function() colours(anchor, x) end) end }
+    items[#items + 1] = { text = "Colour...", func = function() later(function() CS.colours(anchor, x) end) end }
     items[#items + 1] = { text = "Border around it", checked = x.border, keep = true, tip = "A box in its colour across the whole window, like your class items.",
       func = function() x.border = not x.border or nil; changed() end }
     items[#items + 1] = { text = "Empty it (" .. n .. " item" .. (n == 1 and "" or "s") .. " you put in)", disabled = n == 0,
@@ -5850,7 +5892,7 @@ do
     for _, id in ipairs(S.BiBOrder()) do
       if id ~= "empty" then
         local x = CS.byId(id)
-        items[#items + 1] = { text = x and CS.label(x) or CAT_NAME[id], checked = at == id, func = pick(id) }
+        if not (x and x.bag) then items[#items + 1] = { text = x and CS.label(x) or CAT_NAME[id], checked = at == id, func = pick(id) } end
       end
     end
     UI:Menu(anchor, items)
@@ -5957,6 +5999,472 @@ do
     if not ok then error(err, 0) end
     local D = S.BiBDrawer                      -- (another bank is shown: its settings)
     if D.open and D.at == "Bank" and D.bankOf ~= bankView then D.bankOf = bankView; D.refresh() end
+  end
+end
+
+---------------------------------------------------------------------------
+-- Boxes for one of your bags (rev 45, user 2026-12-25: "allow users to create boxes for specific bags, and
+-- for ammos/soulshards an option to limit to those bags so it will show a quiver full"; then "Add all ammo
+-- looks as options k as standard"). A box is a section of your own (CS.list) with x.bag: "f<family>" = every
+-- bag of that kind you wear (1 quiver, 2 ammo pouch, 4 soul bag, 32 herb bag...), "b<n>" = the normal bag in
+-- that place. It shows in every layout. x.look: nil = every slot, "line" = one line with a gauge, "dial" = a
+-- ring, "drawn" = a picture per slot; those three are cards: a click shows the real slots until you click its
+-- name or close the bags. Never protected, so they can be drawn in a fight.
+---------------------------------------------------------------------------
+do
+  local KIND = { [1] = { "Quiver", "arrow", 3 }, [2] = { "Ammo pouch", "bullet", 6 }, [4] = { "Soul bag", "shard", 4 }, [32] = { "Herb bag", "leaf", 2, "herb" },
+    [8] = { "Leatherworking bag" }, [16] = { "Inscription bag" }, [64] = { "Enchanting bag" }, [128] = { "Engineering bag" }, [512] = { "Gem bag" }, [1024] = { "Mining bag" } }
+  local AMMO = { [1] = true, [2] = true, [4] = true }
+  local BAGFAM = { [1] = { 0, 4, 32, 64, 128, 512, 1024, 8, 16 }, [11] = { [3] = 1, [4] = 2 } }       -- (item class, subclass + 1)
+  local ART = own.MEDIA .. "UI\\bb_"
+  local GREEN, RED, GREY = { 0.5, 0.88, 0.35 }, { 1, 0.36, 0.3 }, { 0.6, 0.6, 0.6 }
+  CS.LOOKS = { { value = "slots", text = "Every slot", w = 74, tip = "The bag's slots, free ones too." },
+    { value = "line", text = "One line", w = 66, tip = "How many you have, and a gauge with a piece for each slot." },
+    { value = "dial", text = "Dial", w = 46, tip = "A ring that fills up. Several of them sit side by side." },
+    { value = "drawn", text = "Drawn", w = 56, tip = "An arrow, bullet or shard for every slot you have filled." } }
+  CS.stat, CS.opened, CS.carded = {}, {}, {}
+  local famOf = {}
+  local function num(n) return BreakUpLargeNumbers and BreakUpLargeNumbers(n) or tostring(n) end
+  local function colour(c) return "|cff" .. hexOf(c) end
+  local function inv(bag)
+    if bag == 0 then return end
+    local ok, i = pcall(function() return (CC and CC.ContainerIDToInventoryID and CC.ContainerIDToInventoryID(bag)) or (ContainerIDToInventoryID and ContainerIDToInventoryID(bag)) end)
+    return ok and tonumber(i) or nil
+  end
+  -- what kind of bag it is: the bag itself says so, before the game's number for it
+  function CS.family(bag)
+    local i = inv(bag)
+    local ok, id = pcall(function() return i and GetInventoryItemID and GetInventoryItemID("player", i) end)
+    id = ok and tonumber(id) or nil
+    if id and GIII then
+      local ok2, _, _, _, _, _, class, sub = pcall(GIII, id)
+      local f = ok2 and BAGFAM[class or -1] and BAGFAM[class][(sub or 0) + 1]
+      if f then return f end
+    end
+    return bagFamily(bag)
+  end
+  -- arrows, shards...: the kind of bag an item belongs in (a bag's own number is what goes IN it: not that)
+  local function belongs(r, fam)
+    if fam == 0 or not r.id or r.classID == 1 or r.classID == 11 then return false end
+    if fam == 1 or fam == 2 then if r.classID == 6 then return r.subID == fam + 1 end      -- (arrows 6/2, bullets 6/3)
+    elseif fam == 4 and r.id == 6265 then return true end                                   -- (soul shards)
+    local f = famOf[r.id]
+    if not f then
+      local get = C_Item and C_Item.GetItemFamily or GetItemFamily
+      local ok, v = pcall(function() return get and get(r.id) end)
+      v = ok and tonumber(v) or nil
+      f = v or 0
+      if v then famOf[r.id] = v end
+    end
+    return math.floor(f / fam) % 2 == 1
+  end
+  local function key(bag, fam) return fam > 0 and "f" .. fam or "b" .. bag end
+  local function famKey(k) return tonumber(tostring(k):match("^f(%d+)$")) or 0 end
+  function CS.look(x) for _, l in ipairs(CS.LOOKS) do if l.value == x.look then return x.look end end return "slots" end
+  function CS.boxOfKey(k) for _, x in ipairs(CS.list()) do if x.bag == k then return x end end end
+  -- the box a slot of your bags is in; true: it's there from another bag ("Only what is in this bag" is off)
+  function CS.boxFor(r)
+    local fam, l = r.family or 0, CS.list()
+    local k = key(r.bag, fam)
+    for _, x in ipairs(l) do if x.bag == k then return x end end
+    if not r.empty then
+      for _, x in ipairs(l) do
+        if x.bag and x.all and CS.stat[x.id] and belongs(r, famKey(x.bag)) then return x, true end
+      end
+    end
+  end
+  function CS.boxHas(r) local x, extra = CS.boxFor(r); return x and not extra or false end
+  -- the bags you can make one for: { value, text }
+  function CS.bagKeys()
+    local out, seen, rb = {}, {}, Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
+    local function put(k, text, first)
+      if seen[k] then return end
+      seen[k] = true
+      table.insert(out, first and first or #out + 1, { value = k, text = text })
+    end
+    local n = 1
+    for _, bag in ipairs(bagList()) do
+      if bag ~= rb and numSlots(bag) > 0 then
+        local fam = CS.family(bag)
+        if fam > 0 and not seen["f" .. fam] then put("f" .. fam, bagName(bag), n); n = n + 1 else put(key(bag, fam), bagName(bag)) end
+      end
+    end
+    for _, x in ipairs(CS.list()) do if x.bag then put(x.bag, x.name .. " (not worn)") end end
+    return out
+  end
+  function CS.addBag(k)
+    if CS.boxOfKey(k) then return CS.boxOfKey(k) end
+    local fam, name = famKey(k), nil
+    for _, o in ipairs(CS.bagKeys()) do if o.value == k then name = o.text end end
+    local x = CS.new(name or "Bag", true)
+    if not x then return end
+    x.bag, x.auto, x.border = k, true, true
+    if KIND[fam] and KIND[fam][3] then x.color = { unpack(BOX_COLORS[KIND[fam][3]][2]) } end
+    return x
+  end
+
+  -- count what is in them. list: every slot of your bags. Before the sections are made: it names the boxes too
+  function CS.count(list)
+    local st = {}
+    for _, x in ipairs(CS.list()) do
+      if x.bag then st[x.id] = { x = x, fam = famKey(x.bag), slots = 0, used = 0, total = 0, fill = 0, other = 0, all = 0, recs = {}, per = {} } end
+    end
+    CS.stat = {}
+    if next(st) == nil then return end
+    for _, r in ipairs(list) do                               -- (first: which of them you wear)
+      local x, extra = CS.boxFor(r)
+      local t = x and not extra and st[x.id]
+      if t then
+        CS.stat[x.id] = t
+        t.bag = t.bag or r.bag
+        t.slots = t.slots + 1; t.recs[#t.recs + 1] = r
+        if not r.empty then
+          local n = r.count or 1
+          t.used, t.total, t.fill = t.used + 1, t.total + n, t.fill + math.min(1, n / math.max(1, tonumber(r.maxStack) or 1))
+          if r.id then t.per[r.id] = (t.per[r.id] or 0) + n; if not t.top or t.per[r.id] > t.per[t.top] then t.top, t.icon = r.id, r.icon end end
+        end
+      end
+    end
+    for _, r in ipairs(list) do
+      if not r.empty then
+        local own1, extra = CS.boxFor(r)
+        for _, t in pairs(CS.stat) do
+          if t.fam > 0 and "f" .. t.fam ~= key(r.bag, r.family or 0) and belongs(r, t.fam) then
+            if extra and own1 == t.x then t.all = t.all + (r.count or 1); t.recs[#t.recs + 1] = r
+            else t.other = t.other + (r.count or 1) end
+          end
+        end
+      end
+    end
+    for _, t in pairs(CS.stat) do
+      local x = t.x
+      if x.auto then
+        local n = bagName(t.bag)
+        if n and not n:find("^Bag %d+$") and n ~= x.name then x.name = n; CAT_NAME[x.id] = n end
+      end
+      t.icon = t.icon or (function() local i = inv(t.bag); local ok, v = pcall(function() return i and GetInventoryItemTexture and GetInventoryItemTexture("player", i) end); return ok and v or nil end)()
+        or "Interface\\Buttons\\Button-Backpack-Up"
+      t.part = t.slots > 0 and t.fill / t.slots or 0
+      t.full = t.used >= t.slots
+      t.low = AMMO[t.fam] and x.red ~= false and not t.full and t.part <= 0.2 or false
+    end
+  end
+  -- "2,000 arrows", "12 items"
+  local function amount(t)
+    local k = KIND[t.fam]
+    local word = AMMO[t.fam] and k[2] or k and k[4]
+    local n = (t.fam > 0 and t.total or t.used) + t.all
+    return num(n), (word or "item") .. (n == 1 and "" or "s")
+  end
+  local function state(t)
+    if t.used == 0 then return "Empty", t.x.red ~= false and AMMO[t.fam] and RED or GREY end
+    if t.full and t.x.full ~= false then return "Full", GREEN end
+    local s = t.used .. " of " .. t.slots .. " slots"
+    if t.low then return "Low, " .. s, RED end
+    return s, GREY
+  end
+  local function others(t) return t.other > 0 and t.fam > 0 and t.x.others ~= false and ("+" .. num(t.other) .. " in other bags") or nil end
+  local function fillColour(t) return t.low and RED or t.full and t.x.full ~= false and GREEN or t.x.color end
+  local function words(t, bare)
+    local s, c = state(t)
+    local o = not bare and others(t)
+    return (o and "|cff999999" .. o .. "|r   " or "") .. colour(c) .. s .. "|r"
+  end
+  -- the longest way to say it that fits
+  local function fit(fs, t, room)
+    fs:SetText(words(t))
+    if (fs:GetStringWidth() or 0) <= room then return end
+    fs:SetText(words(t, true))
+    if (fs:GetStringWidth() or 0) <= room then return end
+    local s, c = state(t)
+    fs:SetText(colour(c) .. (s:match("^%a+$") or t.used .. "/" .. t.slots) .. "|r")
+  end
+
+  -- drawing ------------------------------------------------------------------------------------------
+  local pool, strips, rights, said, np, ns, nr = {}, {}, {}, {}, 0, 0, 0
+  local function content() return S.BiBBuild().content end
+  local wiped = CS.clear
+  function CS.clear()
+    wiped()
+    for _, l in ipairs({ pool, strips, rights }) do for _, f in ipairs(l) do f:Hide() end end
+    wipe(CS.carded); wipe(said); np, ns, nr = 0, 0, 0
+  end
+  -- an item dropped on a card goes in that bag: on a stack with room, or in a free slot
+  local function dropIn(x)
+    if not (CursorHasItem and CursorHasItem()) then return false end
+    local t = CS.stat[x.id]
+    local kind, id
+    if GetCursorInfo then kind, id = GetCursorInfo() end
+    if not t or kind ~= "item" then return true end
+    local free, stack
+    for _, r in ipairs(S.BiBScan(true)) do
+      local b, extra = CS.boxFor(r)
+      if b == x and not extra then
+        if r.locked and r.id == id then if ClearCursor then ClearCursor() end return true end      -- (it came out of this bag)
+        if r.empty then free = free or r
+        elseif r.id == id and not r.locked and (r.count or 1) < (tonumber(r.maxStack) or 1) then stack = stack or r end
+      end
+    end
+    local to = stack or free
+    if to then pickup(to.bag, to.slot) else S:Print(x.name .. " is full.") end
+    return true
+  end
+  local function tip(f)
+    local x = f.x
+    local t = CS.stat[x.id]
+    if not t then return end
+    GameTooltip:SetOwner(f, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(CS.label(x))
+    local n, w = amount(t)
+    GameTooltip:AddLine(n .. " " .. w .. ", " .. t.used .. " of " .. t.slots .. " slots used", 1, 1, 1)
+    local seen, lines = {}, 0
+    for _, r in ipairs(t.recs) do
+      if r.id and not r.empty and not seen[r.id] and lines < 12 then
+        seen[r.id] = true; lines = lines + 1
+        GameTooltip:AddDoubleLine(r.name or "Item", num(t.per[r.id] or r.count or 1), 0.8, 0.8, 0.8, 1, 1, 1)
+      end
+    end
+    if t.other > 0 and t.fam > 0 then GameTooltip:AddLine(num(t.other) .. " more in your other bags", 0.6, 0.6, 0.6) end
+    if f.card then GameTooltip:AddLine("Click: show its slots. Drop an item here to put it in this bag.", 0.5, 0.9, 0.5, true)
+    elseif CS.opened[x.id] then GameTooltip:AddLine("Click: back to how it was.", 0.5, 0.9, 0.5, true) end
+    GameTooltip:AddLine("Right-click: settings", 0.5, 0.9, 0.5)
+    GameTooltip:Show()
+  end
+  local hooked
+  local function click(f, btn)
+    local x = f.x
+    if btn == "RightButton" then CS.menu(f, x) return end
+    if f.card then
+      if dropIn(x) then return end
+      if not hooked then
+        hooked = true
+        S.BiBBuild():HookScript("OnHide", function(self) if not self:IsShown() and next(CS.opened) then wipe(CS.opened); layoutDirty = true end end)
+      end
+      CS.opened[x.id] = true
+    elseif CS.opened[x.id] then CS.opened[x.id] = nil
+    else return end
+    GameTooltip:Hide()
+    S:RefreshBiB(true)
+  end
+  local function button(card)
+    local f = CreateFrame("Button", nil, content())
+    f.card = card
+    f:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    f:SetScript("OnClick", click)
+    f:SetScript("OnEnter", tip); f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    if card then f:SetScript("OnReceiveDrag", function(self) dropIn(self.x) end) end
+    return f
+  end
+  -- every slot: how full it is beside its name, and the name can be clicked
+  function CS.strip(s, h, x0, y0, wide, faded)
+    local x, t = s.custom, CS.stat[s.custom.id]
+    if not t then return end
+    ns = ns + 1
+    local f = strips[ns] or button()
+    strips[ns], f.x = f, x
+    f:ClearAllPoints(); f:SetPoint("TOPLEFT", content(), "TOPLEFT", x0, -y0); f:SetSize(wide, HDR_H); f:Show()
+    if s.box and not faded then
+      nr = nr + 1
+      local fs = rights[nr] or UI:Text(content(), "", "small", "RIGHT")
+      rights[nr] = fs
+      fs:ClearAllPoints(); fs:SetPoint("TOPRIGHT", content(), "TOPLEFT", x0 + wide, -y0); fit(fs, t, wide - 70); fs:Show()
+      h:SetWidth(math.max(40, wide - (fs:GetStringWidth() or 0) - 8))
+      said[#said + 1] = { fs, x.id, room = wide - 70 }
+    else
+      h:SetText(s.name .. "   " .. words(t))
+      said[#said + 1] = { h, x.id, s.name }
+    end
+  end
+
+  local function fresh()
+    local f = button(true)
+    edgeLines(f)
+    f.fill = f:CreateTexture(nil, "BACKGROUND", nil, -8); f.fill:SetAllPoints()
+    f.icon = f:CreateTexture(nil, "ARTWORK"); f.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    f.ring0 = f:CreateTexture(nil, "BORDER"); f.ring = f:CreateTexture(nil, "ARTWORK")
+    f.ring0:SetTexture(ART .. "ring"); f.ring:SetTexture(ART .. "ring")
+    f.ring0:SetTexCoord(7 / 8, 1, 3 / 4, 1); f.ring0:SetVertexColor(1, 1, 1, 0.13)
+    f.band = f:CreateTexture(nil, "ARTWORK"); f.lip = f:CreateTexture(nil, "ARTWORK", nil, 1)
+    f.big = UI:Text(f, "", "large"); f.name = UI:Text(f, "", "small"); f.state = UI:Text(f, "", "small", "RIGHT"); f.more = UI:Text(f, "", "small", "CENTER")
+    for _, t in ipairs({ f.big, f.name, f.state, f.more }) do t:SetWordWrap(false) end
+    f.bits = {}
+    return f
+  end
+  local function bit(f, i)
+    local b = f.bits[i]
+    if not b then b = f:CreateTexture(nil, "BORDER"); f.bits[i] = b end
+    b:Show()
+    return b
+  end
+  local draw = {}
+  -- one line: icon, how many, a gauge with a piece for each slot
+  function draw.line(f, t)
+    local n, w = amount(t)
+    f.icon:SetPoint("LEFT", 7, 0); f.icon:SetSize(30, 30); f.icon:SetTexture(t.icon); f.icon:Show()
+    f.big:SetPoint("TOPLEFT", 45, -6); f.big:SetText(n .. " " .. w); f.big:Show()
+    local room = f.w - 45 - 8 - 10
+    if (f.big:GetStringWidth() or 0) + 24 > room then f.big:SetText(n) end      -- (a narrow window: the number is what counts)
+    f.state:SetPoint("TOPRIGHT", -8, -8); fit(f.state, t, room - (f.big:GetStringWidth() or 0)); f.state:Show()
+    f.big:SetPoint("RIGHT", f.state, "LEFT", -6, 0)
+    local W, col = f.w - 45 - 8, fillColour(t)
+    local gap = t.slots > 20 and 1 or 2
+    local bw = math.max(1, (W - gap * (t.slots - 1)) / math.max(1, t.slots))
+    for i = 1, t.slots do
+      local b = bit(f, i)
+      b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT", 45 + (i - 1) * (bw + gap), 8); b:SetSize(bw, 8)
+      b:SetVertexColor(1, 1, 1, 1)                          -- (it may have been an arrow before)
+      if i <= t.used then b:SetColorTexture(col[1], col[2], col[3], 0.95) else b:SetColorTexture(1, 1, 1, 0.1) end
+    end
+  end
+  -- a dial: a ring that fills up around the item
+  function draw.dial(f, t)
+    local n = amount(t)
+    local s, c = state(t)
+    for _, r in ipairs({ f.ring0, f.ring }) do r:SetPoint("TOP", 0, -6); r:SetSize(62, 62); r:Show() end
+    local i = t.full and 31 or t.used > 0 and math.max(1, math.min(30, math.floor(t.part * 31 + 0.5))) or 0
+    f.ring:SetTexCoord((i % 8) / 8, (i % 8 + 1) / 8, math.floor(i / 8) / 4, (math.floor(i / 8) + 1) / 4)
+    local col = fillColour(t)
+    f.ring:SetVertexColor(col[1], col[2], col[3], 1)
+    f.icon:SetPoint("CENTER", f, "TOP", 0, -37); f.icon:SetSize(24, 24); f.icon:SetTexture(t.icon); f.icon:Show()
+    f.big:SetJustifyH("CENTER"); f.big:SetPoint("TOP", 0, -71); f.big:SetText(n); f.big:Show()
+    f.name:SetJustifyH("CENTER"); f.name:SetPoint("TOPLEFT", 3, -88); f.name:SetPoint("RIGHT", -3, 0); f.name:SetText(colour(c) .. s .. "|r"); f.name:Show()
+    local o = f.h > 110 and others(t)
+    f.more:SetPoint("TOPLEFT", 3, -102); f.more:SetPoint("RIGHT", -3, 0); f.more:SetText(o and "|cff999999" .. o .. "|r" or ""); f.more:Show()
+  end
+  -- drawn: they stand in the bag, one for every slot; the ones you're missing are outlines
+  local function drawnSize(slots, W)
+    local step = math.min(26, (W - 24) / math.max(1, slots))
+    local w = math.max(5, math.min(18, step - 2))
+    return step, w, w * 2
+  end
+  function draw.drawn(f, t)
+    local n, w = amount(t)
+    local art = ART .. (KIND[t.fam] and KIND[t.fam][2] or "thing")
+    f.state:SetPoint("TOPRIGHT", -8, -6); fit(f.state, t, f.w - 80); f.state:Show()
+    f.name:SetJustifyH("LEFT"); f.name:SetPoint("TOPLEFT", 8, -6); f.name:SetPoint("RIGHT", f.state, "LEFT", -6, 0); f.name:SetText(CS.label(t.x)); f.name:Show()
+    local step, gw, gh = drawnSize(t.slots, f.w)
+    local x0, col = (f.w - step * t.slots) / 2 + (step - gw) / 2, fillColour(t)
+    if not t.low then col = t.x.color end
+    for i = 1, t.slots do
+      local b = bit(f, i)
+      b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT", x0 + (i - 1) * step, 26); b:SetSize(gw, gh)
+      b:SetTexture(art .. (i <= t.used and "" or "_o"))
+      if i <= t.used then b:SetVertexColor(math.min(1, col[1] * 1.1), math.min(1, col[2] * 1.1), math.min(1, col[3] * 1.1), 1) else b:SetVertexColor(1, 1, 1, 0.3) end
+    end
+    f.band:SetPoint("BOTTOMLEFT", 8, 7); f.band:SetPoint("BOTTOMRIGHT", -8, 7); f.band:SetHeight(24); f.band:SetColorTexture(0.35, 0.23, 0.12, 1); f.band:Show()
+    f.lip:SetPoint("BOTTOMLEFT", 8, 29); f.lip:SetPoint("BOTTOMRIGHT", -8, 29); f.lip:SetHeight(2); f.lip:SetColorTexture(0.55, 0.38, 0.2, 1); f.lip:Show()
+    f.big:SetJustifyH("CENTER"); f.big:SetPoint("CENTER", f, "BOTTOM", 0, 19); f.big:SetText(n .. " " .. w); f.big:Show()
+  end
+  local function fill(f)
+    local x = f.x
+    local t = CS.stat[x.id]
+    if not t then return end
+    for _, p in ipairs({ f.icon, f.ring0, f.ring, f.band, f.lip, f.big, f.name, f.state, f.more }) do p:ClearAllPoints(); p:Hide() end
+    for _, b in ipairs(f.bits) do b:Hide() end
+    f.big:SetJustifyH("LEFT"); f.big:SetTextColor(1, 1, 1)
+    local c = x.color
+    if x.border then setEdge(f, c[1], c[2], c[3], 0.9) else setEdge(f) end
+    f.fill:SetColorTexture(c[1], c[2], c[3], x.border and 0.08 or 0.04)
+    draw[f.look](f, t)
+  end
+  -- the ones drawn as a card, out of the sections to lay out (dials next to each other share a row)
+  function CS.asCards(secs, one)
+    local out = {}
+    for _, s in ipairs(secs) do
+      local look = s.bagbox and not one and not CS.opened[s.custom.id] and CS.look(s.custom) or "slots"
+      if look ~= "slots" then
+        s.card, s.box = look, true
+        if not combat() then for _, r in ipairs(s.items) do if not r.onBar then getButton(r.bag, r.slot) end end end      -- (there for a click in a fight)
+        local last = out[#out]
+        if look == "dial" and last and last.card == "dial" then last.cards[#last.cards + 1] = s.custom
+        else s.cards = { s.custom }; out[#out + 1] = s end
+      else out[#out + 1] = s end
+    end
+    return out
+  end
+  function CS.card(s, y0, W)
+    local per, gap, w, h = 1, 6, W, 46
+    if s.card == "dial" then
+      per = math.max(1, math.min(3, math.floor((W + gap) / 104)))
+      w, h = (W - gap * (per - 1)) / per, 106
+      for _, x in ipairs(s.cards) do if CS.stat[x.id] and others(CS.stat[x.id]) then h = 120 end end
+    elseif s.card == "drawn" then
+      local _, _, gh = drawnSize(CS.stat[s.custom.id] and CS.stat[s.custom.id].slots or 1, W)
+      h = 26 + gh + 26
+    end
+    for i, x in ipairs(s.cards) do
+      np = np + 1
+      local f = pool[np] or fresh()
+      pool[np], f.x, f.look, f.w, f.h = f, x, s.card, w, h
+      f:SetSize(w, h); f:ClearAllPoints()
+      f:SetPoint("TOPLEFT", content(), "TOPLEFT", -5 + ((i - 1) % per) * (w + gap), -(y0 + math.floor((i - 1) / per) * (h + gap)))
+      CS.carded[x.id] = f
+      fill(f); f:Show()
+    end
+    return math.ceil(#s.cards / per) * (h + gap) - gap
+  end
+  -- a slot that has no button on the window because its box is a card
+  function CS.hidden(r)
+    if next(CS.carded) == nil then return false end
+    local x = CS.boxFor(r)
+    return x and CS.carded[x.id] ~= nil or false
+  end
+  -- new numbers, same places
+  function CS.redraw()
+    for _, f in pairs(CS.carded) do fill(f) end
+    for _, w in ipairs(said) do
+      local t = CS.stat[w[2]]
+      if t and w.room then fit(w[1], t, w.room) elseif t then w[1]:SetText(w[3] .. "   " .. words(t)) end
+    end
+  end
+  -- searching, or the mouse on a bag of the bag bar
+  function CS.dim(q, bag)
+    for id, f in pairs(CS.carded) do
+      local t, lit = CS.stat[id], q == ""
+      for _, r in ipairs(t and t.recs or {}) do if not lit and S.BiBMatches(r, q) then lit = true end end
+      if bag ~= nil and lit then
+        lit = false
+        for _, r in ipairs(t and t.recs or {}) do if r.bag == bag then lit = true break end end
+      end
+      f:SetAlpha(lit and 1 or 0.3)
+    end
+  end
+
+  -- its settings: a menu (right-click on it, Edit in the list) and the drawer's Layout page -------------
+  local function changed() S.BiBOrderChanged() end
+  local TICKS = {
+    { "all", "Only what is in this bag", "Off: the same kind of item in your other bags shows in this box too.", true, function(fam) return fam > 0 end },
+    { "full", "Say Full when it is full", nil },
+    { "red", "Turn red when it runs low", "When a fifth of it or less is left.", nil, function(fam) return AMMO[fam] end },
+    { "others", "Say how many are in other bags", nil, nil, function(fam, x) return fam > 0 and not x.all end },
+  }
+  CS.TICKS = TICKS
+  function CS.isOn(x, t) if t[4] then return not x[t[1]] end return x[t[1]] ~= false end
+  function CS.setOn(x, t, v) if t[4] then x[t[1]] = not v or nil elseif v then x[t[1]] = nil else x[t[1]] = false end; changed() end
+  function CS.canTick(x, t) return not t[5] or (t[5](famKey(x.bag), x) and true or false) end
+  local usual = CS.menu
+  function CS.menu(anchor, x)
+    if not (x and x.bag) then return usual(anchor, x) end
+    local items = { { text = CS.label(x), title = true }, { text = "Show it as", title = true } }
+    for _, l in ipairs(CS.LOOKS) do
+      items[#items + 1] = { text = l.text, tip = l.tip, checked = CS.look(x) == l.value, func = function() x.look = l.value ~= "slots" and l.value or nil; CS.opened[x.id] = nil; changed() end }
+    end
+    items[#items + 1] = { text = "Box", title = true }
+    for _, t in ipairs(TICKS) do
+      if CS.canTick(x, t) then items[#items + 1] = { text = t[2], tip = t[3], checked = CS.isOn(x, t), func = function() CS.setOn(x, t, not CS.isOn(x, t)) end } end
+    end
+    items[#items + 1] = { text = "Border around it", checked = x.border, func = function() x.border = not x.border or nil; changed() end }
+    items[#items + 1] = { text = "Rename...", tip = "Leave it empty for the bag's own name.", func = function()
+      C_Timer.After(0, function() UI:Prompt("Name for this box:", x.name, function(v)
+        v = tostring(v or ""):gsub("|", ""):gsub("^%s+", ""):gsub("%s+$", ""):sub(1, 40)
+        if v == "" then x.auto = true else x.name, x.auto = v, nil; CAT_NAME[x.id] = v end
+        changed()
+      end) end)
+    end }
+    items[#items + 1] = { text = "Colour...", func = function() C_Timer.After(0, function() CS.colours(anchor, x) end) end }
+    items[#items + 1] = { text = "All settings...", func = function() S.BiBDrawer.bagKey = x.bag; S:ShowBiBOptions("Layout") end }
+    items[#items + 1] = { text = "Remove this box", tip = "Its items go back to their usual sections.", func = function() CS.delete(x) end }
+    UI:Menu(anchor, items)
   end
 end
 
