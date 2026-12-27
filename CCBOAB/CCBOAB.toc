@@ -16,3 +16,4 @@ Looting.lua
 LootWindows.lua
 LootLayout.lua
 LootPage.lua
+Intro.lua

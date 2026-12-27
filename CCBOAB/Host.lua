@@ -318,7 +318,7 @@ SlashCmdList.CCBOAB = function(input)
   if cmd == "on" then if S.SetBiBOn then S:SetBiBOn(true) end return end
   if cmd == "off" then if S.SetBiBOn then S:SetBiBOn(false) end return end
   if cmd == "options" or cmd == "settings" then if S.ShowBiBOptions then S:ShowBiBOptions() end return end
-  if cmd == "bank" or cmd == "gbank" or cmd == "glog" then run(cmd, rest) return end
+  if cmd == "bank" or cmd == "gbank" or cmd == "glog" or cmd == "setup" then run(cmd, rest) return end
   if cmd == "minimap" then toggleMinimap() return end
   if cmd == "theme" then
     local t = rest:lower()
@@ -336,6 +336,7 @@ SlashCmdList.CCBOAB = function(input)
   print("  |cffffff00/boab bank|r - your bank (and your other characters' banks), from anywhere")
   print("  |cffffff00/boab gbank|r - your guild bank, from anywhere")
   print("  |cffffff00/boab glog|r - the guild bank log")
+  print("  |cffffff00/boab setup|r - the setup guide: everything B.O.A.B. does, one step at a time")
   print("  |cffffff00/boab options|r - look, sorting, what to show, when it opens")
   print("  |cffffff00/boab on|r / |cffffff00off|r - use B.O.A.B. or the game's own bags")
   print("  |cffffff00/boab minimap|r - show / hide the minimap button")

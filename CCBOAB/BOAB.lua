@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 59) end
+if S.ModuleRev then S:ModuleRev("BiB", 60) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -71,8 +71,9 @@ own.BiBDEF = DEF                       -- for Host.lua's merge (rev 29): a defau
 local function copy(v) if type(v) ~= "table" then return v end local c = {} for k, x in pairs(v) do c[k] = copy(x) end return c end
 -- Every character has its own settings (rev 59, user 2026-12-27: "Bag settings should be per character."). cfg() stays the one
 -- table everything reads and writes: G().bib, the set-up of the character you're on. Logging out puts it away under the character's
--- name in G().bibSets, logging in (the first cfg() of a session) takes that character's out again. A character without one starts with
--- what is there: the settings of the one played last. "Same set-up on all my characters" uses the set "*" for everybody.
+-- name in G().bibSets, logging in (the first cfg() of a session) takes that character's out again. A character without one is
+-- new: it starts fresh, and Intro.lua walks it through everything (rev 60: "New characters should get a fresh set of settings and a
+-- first time setup intro"); b.intro is the step it's at, nil once it's through. "Same set-up on all my characters" uses the set "*" for everybody.
 -- SHARED stays in bib for all: what is kept by character anyway, the guild banks' set-up, what B.O.A.B. has learned, and counters.
 do
   local SHARED = {}
@@ -82,9 +83,10 @@ do
   own.Sets = P
   -- (nil as long as the game doesn't know who you are)
   function P.me()
-    if S.BiBCharKey then return S.BiBCharKey() end
+    -- (not under a wrong name: that would be a new character, and its fresh settings the real one's)
     local n, r = clean(UnitName and UnitName("player")), clean(GetRealmName and GetRealmName())
-    if type(n) ~= "string" or n == "" or n == UNKNOWNOBJECT or type(r) ~= "string" then return nil end
+    if type(n) ~= "string" or n == "" or n == "Unknown" or n == UNKNOWNOBJECT or type(r) ~= "string" then return nil end
+    if S.BiBCharKey then return S.BiBCharKey() end
     return n .. "-" .. r
   end
   -- the settings in it, without what is shared (your names for guild banks are, those for your bags and bank aren't)
@@ -111,7 +113,7 @@ do
     local g, all = G(), P.all()
     for _, t in ipairs({ type(g.bibBank) == "table" and g.bibBank.chars or 0, b.bagSections or 0, b.charBank or 0, b.activeBar or 0, b.place or 0, b.gridAt or 0, g.lootAuto or 0 }) do
       for k in pairs(type(t) == "table" and t or {}) do
-        if type(k) == "string" and k ~= "*" and k ~= "?" and k ~= "account" and not k:find("^guild:") and type(all[k]) ~= "table" then all[k] = P.of(set) end
+        if type(k) == "string" and k ~= "*" and k ~= "?" and k ~= "account" and not k:find("^guild:") and type(all[k]) ~= "table" then all[k] = P.of(set); all[k].intro = nil end
       end
     end
   end
@@ -126,15 +128,26 @@ do
       local all = P.all()
       if next(b) ~= nil then
         P.give(b, b)
+        if type(all[me]) ~= "table" then all[me] = P.of(b) end      -- (never noted, or really new: nobody can tell, so nothing is reset)
         if b.shareAll then all["*"] = P.of(b) end
       end
     end
     local set = P.all()[b.shareAll and "*" or me]
-    if type(set) == "table" then P.put(b, set) end
+    if type(set) == "table" then P.put(b, set)
+    elseif not b.shareAll then
+      local on = b.on
+      for _, x in pairs(P.all()) do if type(x) == "table" and x.on then on = true end end
+      P.put(b, {})
+      b.on, b.r44, b.intro = on, true, "welcome"             -- (used on any other one: used here too)
+    end
   end
   function P.save()
     local b, me = G().bib, P.me()
-    if type(b) == "table" and P.live == b and me then P.all()[b.shareAll and "*" or me] = P.of(b) end
+    if type(b) == "table" and P.live == b and me then
+      local o = P.of(b)
+      if b.shareAll then o.intro = nil end                   -- (the guide is one character's)
+      P.all()[b.shareAll and "*" or me] = o
+    end
   end
   S:On("PLAYER_LOGOUT", function() if S.db and own.store and own.store() then P.save() end end)
   function P.reload() if C_UI and C_UI.Reload then C_UI.Reload() elseif ReloadUI then ReloadUI() end end
@@ -152,6 +165,7 @@ do
     local keep = copy({ on = b.on, order = b.order, emptyWith = b.emptyWith, keepSecs = b.keepSecs })
     P.put(b, set)
     for _, k in ipairs({ "on", "order", "emptyWith", "keepSecs" }) do b[k] = keep[k] end
+    b.intro = nil
     P.reload()
   end
 end
@@ -432,7 +446,7 @@ function S.BiBSetShare(on)
   -- the settings the same way. True when this character's own ones came back: they need a /reload to show everywhere
   local P, back = own.Sets, false
   local all = P.all()
-  if on then all[me] = P.of(c)
+  if on then c.intro = nil; all[me] = P.of(c)
   else
     -- (characters first played while it was shared keep the shared one, not whatever is played next)
     local had = type(all[me]) == "table"
@@ -3559,7 +3573,7 @@ local function build(hidden)
     S:RefreshBiB(true)
     S.BiBOptionsRefresh()
   end)
-  win:HeaderButton("chest", "Your bank", "See your bank from anywhere - B.O.A.B. remembers it every time you visit a banker. Your other characters' banks too.", function()
+  win.chestBtn = win:HeaderButton("chest", "Your bank", "See your bank from anywhere - B.O.A.B. remembers it every time you visit a banker. Your other characters' banks too.", function()
     S:ToggleBiBBank()
   end)
   win.search = UI:Edit(win, 200, 20, "Search  (name, type, epic, boe, ilvl>100...)")
@@ -3714,6 +3728,11 @@ function S:SetBiBOn(on)
   if S.BiBApplyBankTakeover then S.BiBApplyBankTakeover() end
   if S.RefreshCurrent then pcall(S.RefreshCurrent, S) end
   if S.QuickBarLayout then pcall(S.QuickBarLayout, S) end
+  if c.on and own.Intro then own.Intro.maybe() end
+end
+-- the first-time setup, again (Intro.lua is a new file: not there before the game was closed once)
+function S:ShowBiBSetup()
+  if own.Intro then own.Intro.start() else S:Print("Close the game completely and start it again: the setup guide is a new file.") end
 end
 
 ---------------------------------------------------------------------------
@@ -4147,19 +4166,21 @@ do
     c.ownStyle = on
     S.BiBRestyle()
   end
+  -- (a window you sized yourself: its width is what decides, so that changes)
+  function D.perRow()
+    local c = cfg()
+    local w = type(c.bagSize) == "table" and tonumber(c.bagSize[1])
+    return w and math.max(4, math.min(30, math.floor((w - c.pad * 2 + c.spacing) / (c.size + c.spacing)))) or c.cols
+  end
+  function D.setPerRow(v)
+    local c = cfg()
+    c.cols = v
+    if type(c.bagSize) == "table" and tonumber(c.bagSize[1]) then c.bagSize[1] = math.max(200, v * (c.size + c.spacing) - c.spacing + c.pad * 2) end
+    both()
+  end
   function make.Look(p)
     slide(p, "Slot size", 24, 60, 1, val("size"), put("size", both), px)
-    -- a window you sized yourself: its width is what decides, so that changes
-    slide(p, "Slots per row", 4, 30, 1, function()
-      local c = cfg()
-      local w = type(c.bagSize) == "table" and tonumber(c.bagSize[1])
-      return w and math.max(4, math.min(30, math.floor((w - c.pad * 2 + c.spacing) / (c.size + c.spacing)))) or c.cols
-    end, function(v)
-      local c = cfg()
-      c.cols = v
-      if type(c.bagSize) == "table" and tonumber(c.bagSize[1]) then c.bagSize[1] = math.max(200, v * (c.size + c.spacing) - c.spacing + c.pad * 2) end
-      both()
-    end)
+    slide(p, "Slots per row", 4, 30, 1, D.perRow, D.setPerRow)
     slide(p, "Window size", 0.6, 1.6, 0.05, val("scale"), put("scale"), pct)
     slide(p, "Slot corners", 0, 5, 1, val("round"), put("round", both), function(v) return ROUND[math.floor(v + 0.5)] or "" end)
     head(p, "Colours")
@@ -4210,8 +4231,9 @@ do
     for _, x in ipairs(p.rows) do x.need = need[x.name or x.what] end
   end
 
+  function D.setBagBar(v) cfg().bagBar = v; if not v then onlyBag = nil end; bags() end
   function make.Window(p)
-    tick(p, "My bags along the top", val("bagBar"), function(v) cfg().bagBar = v; if not v then onlyBag = nil end; bags() end, "Hover a bag to light up its slots, click it to see only that bag.")
+    tick(p, "My bags along the top", val("bagBar"), D.setBagBar, "Hover a bag to light up its slots, click it to see only that bag.")
     tick(p, "Free slots count", val("free"), put("free"))
     tick(p, "Gold", val("gold"), put("gold"))
     tick(p, "Lock the windows in place", val("lock"), put("lock"), "Your bags and your bank can't be moved or resized.")
@@ -4260,7 +4282,7 @@ do
       row.warn = UI:Check(row, "Buff alert", false, function(v)
         local _, e = HS.find(row.id)
         if e then e.warn = v; HS.changed() end
-      end, "Show OFF while the buff this item gives is missing. How it looks, where and when: Buff alerts, below.")
+      end, "Show OFF while the buff this item gives is missing. How it looks, where and when: Buff alerts, in the Active bar settings.")
       row.warn:SetPoint("LEFT", IW - 178, 0)
       row.up = UI:Button(row, "^", 24, 18, function() HS.move(row.id, -1) end, "Move left"); row.up:SetPoint("RIGHT", -54, 0)
       row.down = UI:Button(row, "v", 24, 18, function() HS.move(row.id, 1) end, "Move right"); row.down:SetPoint("RIGHT", -28, 0)
@@ -4480,6 +4502,7 @@ do
       if #l == 1 then l[2] = { text = "|cff888888No other character yet: log in on it once.|r", title = true } end
       UI:Menu(self, l)
     end, "Look, sorting, looting and everything else in these settings, as that character has them." } }, function() return not cfg().shareAll end)
+    buttons(p, { { "Setup guide...", 160, function() S:ShowBiBSetup() end, "The walk through everything B.O.A.B. does that new characters start with. It begins with what you have now." } })
     head(p, "Opens by itself at")
     for _, x in ipairs({ { "openVendor", "Vendors" }, { "openMail", "The mailbox" }, { "openBank", "The bank" }, { "openAH", "The auction house" }, { "openTrade", "Trading with a player" } }) do tick(p, x[2], val(x[1]), put(x[1])) end
     buttons(p, { { "Reset look and sorting...", 180, function()
@@ -4747,7 +4770,13 @@ do
     end
   end
 
+  -- the first-time setup (Intro.lua) is made of the same rows
+  D.kit = { IW = IW, W = W, add = add, tick = tick, select = select, slide = slide, colour = colour, swatch = swatch, head = head, note = note, buttons = buttons, choice = choice, flow = flow,
+    page = newPage, val = val, put = put, px = px, pct = pct, both = both, round = ROUND,
+    -- (these keep their lines in D for the settings page: as they were, afterwards)
+    bagRows = function(p) local was = D.bagRows; bagRows(p); D.bagRows = was end, itemList = function(p) local was = D.barRows; itemList(p); D.barRows = was end }
   function D.refresh()
+    if D.guide then D.guide() end
     if not (D.open and D.clip) or D.busy then return end
     D.busy = true
     local ok, err = pcall(function()
@@ -4824,6 +4853,7 @@ do
   -- hold: stay where you are on the screen; release: glide back to the bag's side
   function D.hold()
     local clip = D.clip
+    if not clip then return end                              -- (a slider of the setup guide, and the settings were never open)
     local l, rr, t = clip:GetLeft(), clip:GetRight(), clip:GetTop()
     if not D.host or D.held or not D.side or D.p < 1 or not (l and rr and t) then return end
     D.held, D.key, D.glide = true, nil, nil
