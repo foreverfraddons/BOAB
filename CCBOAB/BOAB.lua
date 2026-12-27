@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 63) end
+if S.ModuleRev then S:ModuleRev("BiB", 64) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -31,7 +31,7 @@ local DEF = {
   on = false,
   -- look
   cols = 12, size = 36, spacing = 4, pad = 10, gap = 10, scale = 1,
-  bg = "theme", bgColor = { 0.06, 0.06, 0.07 }, bgAlpha = 0.94, edgeColor = { 0.32, 0.32, 0.36 }, edgeTheme = true,
+  bg = "theme", bgColor = { 0.06, 0.06, 0.07 }, texColor = { 0.5, 0.5, 0.5 }, bgAlpha = 0.94, edgeColor = { 0.32, 0.32, 0.36 }, edgeTheme = true,
   slot = "theme", slotColor = { 0.13, 0.13, 0.15 }, slotAlpha = 0.9, round = 0,
   -- sorting
   sortButton = false,                -- a button by the search box that sorts what you see (rev 41 / 48)
@@ -52,7 +52,9 @@ local DEF = {
   bankMemory = true,                 -- remember the bank so it can be seen from anywhere
   bankWindow = true,                 -- at the banker: BiB's bank window instead of the game's
   bankBagRow = true,                 -- the bank's bag slots in the bank window, at the banker (rev 39)
-  ellesmere = true,                  -- with EllesmereUI running: its look (rev 29)
+  theme = "boab",                    -- the look of every B.O.A.B. window (rev 64, own.Look); "own" = these four, bgColor, edgeColor and slotColor
+  ownAccent = { 0.863, 0.655, 0.498 }, ownText = { 0.95, 0.95, 0.95 },
+  ellesmere = true,                  -- (before rev 64: with EllesmereUI running its look)
   hearth = "bar",                    -- the hearthstone's own button: bar (the active bar) / title / foot / tile / off
   emptyWith = "empty",               -- the section the free slots join ("empty" = a section of their own)
   headerFade = false,                -- section names only while the mouse is over their section
@@ -138,7 +140,7 @@ do
       local on = b.on
       for _, x in pairs(P.all()) do if type(x) == "table" and x.on then on = true end end
       P.put(b, {})
-      b.on, b.r44, b.intro = on, true, "welcome"             -- (used on any other one: used here too)
+      b.on, b.r44, b.r64, b.intro = on, true, true, "welcome"             -- (used on any other one: used here too)
     end
   end
   function P.save()
@@ -304,7 +306,7 @@ end
 local filled, filledAt                 -- (asked for a thousand times in one drawing: the defaults are looked through once a frame)
 local function cfg()
   local g = G()
-  g.bib = type(g.bib) == "table" and g.bib or {}
+  if type(g.bib) ~= "table" then g.bib = {}; own.newBib = true end      -- (nothing there before: a first install, Host.lua switches it on)
   local b = g.bib
   if own.Sets.live ~= b and own.store and own.store() == g then own.Sets.load(b) end
   local now = GetTime()
@@ -312,6 +314,7 @@ local function cfg()
     for k, v in pairs(DEF) do if b[k] == nil then b[k] = copy(v) end end
     filled, filledAt = b, now
   end
+  if not b.r64 then b.r64 = true; own.ThemeFrom(b, g) end
   if not b.r44 then
     -- rev 44: sorting off keeps the layout now. It used to drop the sections, and they came back with the sorting:
     -- groupWas does that for a set-up from then, until a layout is picked
@@ -329,50 +332,189 @@ S.BiBConfig = cfg
 function S:BiBIsOn() return S.db ~= nil and cfg().on == true end
 
 ---------------------------------------------------------------------------
--- EllesmereUI's look (rev 29, user 2026-12-22: "Add ellesmere look to match the theme when
--- ellesmere is enabled"). With EllesmereUI loaded and Look > "Match EllesmereUI's look" on, the
--- bags and bank windows use its dark panel (EllesmereUI.DARK_BG), its accent colour
--- (EllesmereUI.ELLESMERE_GREEN - it follows EllesmereUI's theme), its font (EllesmereUI.EXPRESSWAY),
--- flat dark slots with zoomed icons. Since rev 31 that is every B.O.A.B. window and everything in
--- them (options, type order, bank, guild log, keys, menus, pop-ups): TH() is also what B.O.A.B.'s
--- own UI kit draws with (own.Theme, UI.lua). Command Center's theme doesn't change.
+-- The look (rev 64, user 2026-12-27: "The ellesmere look baelgore uses is supposed to be the main look of boab, also there is not
+-- theme selector in the look settings and my own colors only affects inside the bag"). cfg().theme, for every B.O.A.B. window and
+-- everything in them (own.Theme is what B.O.A.B.'s UI kit draws with, UI.lua):
+--   "boab"       the main look, with or without EllesmereUI: dark flat panels, soft bronze, zoomed icons
+--   "ellesmere"  the same, but following EllesmereUI's own accent and panel colour while it runs
+--   "horde", "classic", "fel"   the kit's own themes
+--   "own"        your own colours: bgColor, edgeColor, slotColor, ownAccent, ownText
+-- The first two and your own colours are "flat": thin accent line under the title, white titles, EllesmereUI's font if it's there.
 ---------------------------------------------------------------------------
+own.THEMES = { { "boab", "B.O.A.B." }, { "ellesmere", "EllesmereUI" }, { "horde", "Horde" }, { "classic", "Classic" }, { "fel", "Fel" }, { "own", "My own colours" } }
 local function eui()
   if rawget(_G, "EUI_CLIENT_BLOCKED") then return nil end
   local e = rawget(_G, "EllesmereUI")
-  if type(e) ~= "table" or not S.db or cfg().ellesmere == false then return nil end
-  return e
+  return type(e) == "table" and e or nil
 end
-local euiTheme, euiKey
-local function TH()
-  local base = own.UI and UI:BaseTheme() or UI:Theme()
-  local e = eui()
-  if not e then return base end
-  local a = type(e.ELLESMERE_GREEN) == "table" and e.ELLESMERE_GREEN or {}
-  local d = type(e.DARK_BG) == "table" and e.DARK_BG or {}
-  local ar, ag, ab = tonumber(a.r) or 0.05, tonumber(a.g) or 0.82, tonumber(a.b) or 0.62
-  local dr, dg, db = tonumber(d.r) or 0.069, tonumber(d.g) or 0.058, tonumber(d.b) or 0.047
-  local key = string.format("%.3f %.3f %.3f %.3f %.3f %.3f %s", ar, ag, ab, dr, dg, db, tostring(base))
-  if key ~= euiKey then
-    local function up(x) return { math.min(1, dr + x), math.min(1, dg + x), math.min(1, db + x) } end
-    local t = setmetatable({}, { __index = base })
-    t.key, t.name = "ellesmere", "EllesmereUI"
-    t.bg, t.panel, t.panel2 = { dr, dg, db }, up(0.03), up(0.06)
-    t.head1, t.head2 = up(0.035), { dr, dg, db }
-    t.edge, t.line, t.field = { 0.2, 0.2, 0.2 }, { 0.14, 0.14, 0.14 }, { 0.1, 0.1, 0.1 }
-    t.gold, t.live = { ar, ag, ab }, { ar, ag, ab }
-    t.ribbon = { ar * 0.45, ag * 0.45, ab * 0.45 }
-    t.text, t.muted = { 0.95, 0.95, 0.95 }, { 0.62, 0.62, 0.62 }
-    euiTheme, euiKey = t, key
+local BRONZE, DARK = { 0.863, 0.655, 0.498 }, { 0.069, 0.058, 0.047 }
+local function flatTheme(key, name, bg, acc, x)
+  -- (a bright background gets darker panels instead of brighter ones)
+  local way = bg[1] * 0.3 + bg[2] * 0.6 + bg[3] * 0.1 > 0.6 and -1 or 1
+  local function up(v) local o = {}; for i = 1, 3 do o[i] = math.max(0, math.min(1, bg[i] + v * way)) end return o end
+  local function mix(p, q, v) return { p[1] + (q[1] - p[1]) * v, p[2] + (q[2] - p[2]) * v, p[3] + (q[3] - p[3]) * v } end
+  local t = { key = key, name = name, flat = true }
+  t.bg, t.panel, t.panel2 = { bg[1], bg[2], bg[3] }, up(0.03), up(0.06)
+  t.head1, t.head2 = up(0.035), { bg[1], bg[2], bg[3] }
+  t.edge, t.field = x and x.edge or { 0.2, 0.2, 0.2 }, x and x.field or { 0.1, 0.1, 0.1 }
+  t.line = x and mix(t.edge, bg, 0.4) or { 0.14, 0.14, 0.14 }
+  t.gold, t.live = { acc[1], acc[2], acc[3] }, { acc[1], acc[2], acc[3] }
+  t.ribbon = { acc[1] * 0.45, acc[2] * 0.45, acc[3] * 0.45 }
+  t.text = x and x.text or { 0.95, 0.95, 0.95 }
+  t.muted = x and mix(t.text, bg, 0.38) or { 0.62, 0.62, 0.62 }
+  return t
+end
+local function kitTheme(id) return type(UI.THEMES) == "table" and id and id ~= "custom" and rawget(UI.THEMES, id) or nil end
+-- any of the themes, for the tiles in the settings too. Asked for every slot: a new table only when a number changed
+do
+local made = {}                                        -- [theme] = { the numbers it's made of, t = the theme }
+local NONE, now = {}, {}
+local function three(at, t, d)
+  t = type(t) == "table" and t or NONE
+  for i = 1, 3 do now[at + i] = tonumber(t[i]) or d[i] end
+end
+local GREY, FIELD, WHITE = { 0.2, 0.2, 0.2 }, { 0.1, 0.1, 0.1 }, { 0.95, 0.95, 0.95 }
+function own.Look(id)
+  local kit = (id == "horde" or id == "classic" or id == "fel") and kitTheme(id)
+  if kit then return kit end
+  local e = id == "ellesmere" and eui()
+  if id ~= "own" and not e then
+    if not made.boab then made.boab = { t = flatTheme("boab", "B.O.A.B.", DARK, BRONZE) } end
+    return made.boab.t
   end
-  return euiTheme
+  local n = 6
+  if e then
+    local a, d = type(e.ELLESMERE_GREEN) == "table" and e.ELLESMERE_GREEN or NONE, type(e.DARK_BG) == "table" and e.DARK_BG or NONE
+    now[1], now[2], now[3] = tonumber(d.r) or DARK[1], tonumber(d.g) or DARK[2], tonumber(d.b) or DARK[3]
+    now[4], now[5], now[6] = tonumber(a.r) or BRONZE[1], tonumber(a.g) or BRONZE[2], tonumber(a.b) or BRONZE[3]
+  else
+    local c = cfg()
+    n = 15
+    three(0, c.bgColor, DARK); three(3, c.ownAccent, BRONZE); three(6, c.edgeColor, GREY); three(9, c.slotColor, FIELD); three(12, c.ownText, WHITE)
+  end
+  local m = made[id]
+  if m then
+    local same = true
+    for i = 1, n do if m[i] ~= now[i] then same = false; break end end
+    if same then return m.t end
+  end
+  m = {}
+  for i = 1, n do m[i] = now[i] end
+  local function at(i) return { m[i + 1], m[i + 2], m[i + 3] } end
+  m.t = flatTheme(id, e and "EllesmereUI" or "My own colours", at(0), at(3), not e and { edge = at(6), field = at(9), text = at(12) } or nil)
+  made[id] = m
+  return m.t
 end
+end
+local function themeId()
+  local id = S.db and cfg().theme or "boab"
+  for _, t in ipairs(own.THEMES) do if t[1] == id then return id end end
+  return "boab"
+end
+own.ThemeId = themeId
+local function TH() return own.Look(themeId()) end
+-- EllesmereUI's font with the flat looks: while it runs, or from its folder when it's only switched off. nil: the usual fonts
+local EFONT, fontAt = "Interface\\AddOns\\EllesmereUI\\media\\fonts\\EUI Highway.ttf", nil
 local function euiFont()
+  if not TH().flat then return nil end
   local e = eui()
-  return e and type(e.EXPRESSWAY) == "string" and e.EXPRESSWAY ~= "" and e.EXPRESSWAY or nil
+  if e and type(e.EXPRESSWAY) == "string" and e.EXPRESSWAY ~= "" then return e.EXPRESSWAY end
+  if fontAt == nil then
+    local loc = GetLocale and GetLocale() or "enUS"
+    -- (it has no letters for these)
+    fontAt = not (loc == "ruRU" or loc == "koKR" or loc:find("^zh")) and UI.FontWorks ~= nil and UI:FontWorks(EFONT) and EFONT or false
+  end
+  return fontAt or nil
 end
-S.BiBTheme, S.BiBEllesmere = TH, function() return eui() ~= nil end
+S.BiBTheme = TH
 own.Theme, own.Font = TH, euiFont
+-- your own bright background: item names, prices and white words get dark enough to read on it
+function own.Bright() local b = TH(); if not b.flat then return false end b = b.bg; return b[1] * 0.3 + b[2] * 0.6 + b[3] * 0.1 > 0.5 end
+function own.Ink(r, g, b)
+  if not own.Bright() then return r, g, b end
+  local l = r * 0.3 + g * 0.6 + b * 0.1
+  if l <= 0.35 then return r, g, b end
+  l = 0.3 / l
+  return r * l, g * l, b * l
+end
+function own.InkText(s) return own.Bright() and type(s) == "string" and (s:gsub("|cffffffff", "|cff141414")) or s end
+-- a set-up from before: its own colours stay its own, a theme picked with /boab theme stays, everything else gets the main look
+function own.ThemeFrom(c, g)
+  local ok, there = pcall(function() return eui() ~= nil or C_AddOns.DoesAddOnExist("EllesmereUI") end)
+  there = ok and there
+  local ok2, runs = pcall(function() return eui() ~= nil or (there and C_AddOns.GetAddOnEnableState("EllesmereUI", UnitName("player")) > 0) end)
+  runs = ok2 and runs
+  local kitNow = UI:BaseTheme()
+  -- what the windows looked like until now
+  local th = c.ellesmere ~= false and runs and own.Look("ellesmere") or kitNow
+  local saved = type(c.ownLook) == "table" and c.ownLook
+  local off = c.ownStyle == false
+  local colours = c.bg ~= "theme" or c.slot ~= "theme" or c.edgeTheme == false
+  local function colour(bg, slot, edgeTheme)
+    c.ownAccent, c.ownText = copy(th.gold), copy(th.text)
+    c.slotAlpha = slot == "custom" and c.slotAlpha or 0.85
+    if bg ~= "solid" then
+      -- (a texture has a tint of its own now; the windows keep the background they had)
+      if bg ~= "theme" then c.texColor = copy(c.bgColor) end
+      c.bgColor = copy(th.bg)
+    end
+    if edgeTheme ~= false then c.edgeColor = copy(th.edge) end
+    if slot ~= "custom" then c.slotColor = copy(th.field) end
+    local b = c.bgColor
+    if b[1] * 0.3 + b[2] * 0.6 + b[3] * 0.1 > 0.5 then            -- (it's behind every text now: dark ones on a bright one)
+      c.ownText = { 0.08, 0.08, 0.08 }
+      c.ownAccent = { th.gold[1] * 0.5, th.gold[2] * 0.5, th.gold[3] * 0.5 }
+    end
+    c.bg, c.slot = bg == "solid" and "theme" or bg, slot == "custom" and "theme" or slot
+    c.ownSet = true
+    if runs and not eui() then c.accentLater = true end      -- (it loads after B.O.A.B.)
+  end
+  if not off and colours then
+    colour(c.bg, c.slot, c.edgeTheme)
+    c.theme = "own"
+  else
+    -- (own colours put away with "Match my UI": still there under "My own colours")
+    if saved then colour(saved.bg or "theme", saved.slot or "theme", saved.edgeTheme)
+    else c.bg, c.slot = "theme", "theme" end
+    local kit = kitTheme(kitNow.key) and kitNow.key or nil      -- (by name: Command Center has its own copy of them)
+    if c.ellesmere == false and there then
+      -- EllesmereUI's look switched off: the theme they saw stays
+      if kit then c.theme = kit
+      else
+        c.theme = "own"
+        if not c.ownSet then colour("theme", "theme", true) end
+      end
+    else
+      c.theme = (kit == "classic" or kit == "fel") and not there and kit or "boab"
+    end
+  end
+  c.ownStyle, c.ownLook, c.edgeTheme = nil, nil, true
+end
+-- EllesmereUI was still to load when the colours were taken over: its accent, unless you picked another meanwhile
+S:On("PLAYER_LOGIN", function()
+  C_Timer.After(1, function()
+    local c = S.db and cfg()
+    if not c or not c.accentLater then return end
+    c.accentLater = nil
+    local a = c.ownAccent
+    if not eui() or type(a) ~= "table" then return end
+    for i = 1, 3 do if a[i] ~= BRONZE[i] then return end end
+    c.ownAccent = copy(own.Look("ellesmere").gold)
+    own.SyncTheme()
+  end)
+end)
+-- pick one. Your own colours begin with the ones you see now, the first time
+function S.BiBSetTheme(id)
+  local c = cfg()
+  if id == themeId() then return end
+  if id == "own" and not c.ownSet then
+    local th = TH()
+    c.bgColor, c.edgeColor, c.slotColor, c.ownAccent, c.ownText = copy(th.bg), copy(th.edge), copy(th.field), copy(th.gold), copy(th.text)
+    c.ownSet, c.slotAlpha = true, 0.85
+  end
+  c.theme = id
+  S.BiBRestyle()
+end
 -- every B.O.A.B. window (UI:Window calls this): the header band, the accent line under it with
 -- EllesmereUI's look, and the title - white with that look, the theme's gold without
 function own.StyleWindow(w)
@@ -384,14 +526,14 @@ function own.StyleWindow(w)
       UI:Gradient(self, "VERTICAL", th.head2[1], th.head2[2], th.head2[3], 1, th.head1[1], th.head1[2], th.head1[3], 1)
       if w.headCap then for _, k in ipairs({ "TL", "T", "TR" }) do if w.headCap[k] then w.headCap[k]:SetVertexColor(th.head1[1], th.head1[2], th.head1[3]) end end end
       if w.headLine then
-        if eui() then w.headLine:SetColorTexture(th.gold[1], th.gold[2], th.gold[3], 0.8) else w.headLine:SetColorTexture(th.edge[1], th.edge[2], th.edge[3], 1) end
+        if th.flat then w.headLine:SetColorTexture(th.gold[1], th.gold[2], th.gold[3], 0.8) else w.headLine:SetColorTexture(th.edge[1], th.edge[2], th.edge[3], 1) end
       end
-      if w.title then local c = eui() and th.text or th.gold; w.title:SetTextColor(c[1], c[2], c[3]) end
+      if w.title then local c = th.flat and th.text or th.gold; w.title:SetTextColor(c[1], c[2], c[3]) end
     end)
   end
 end
 -- put the current look on everything when it changed: Command Center's (or /boab) theme, custom
--- colours, font or size, EllesmereUI's accent, or the option. Cheap when nothing changed.
+-- fonts or size, EllesmereUI's accent, or the theme picked here. Cheap when nothing changed.
 local lastLook, lookQueued
 local function lookKey()
   local th, t = TH(), {}
@@ -426,6 +568,7 @@ function own.LookRefresh()
   if S.BiBHearth then S.BiBHearth.floatDraw() end
   if S.RefreshBiB then S:RefreshBiB(true) end
   if S.RefreshBiBBank then S:RefreshBiBBank() end
+  if own.Loot and own.Loot.redraw then own.Loot.redraw() end      -- (the loot windows paint their rows when they're drawn)
 end
 S:On("PLAYER_REGEN_ENABLED", function() own.LookRefresh() end)
 S.BiBRestyle = function()
@@ -433,6 +576,7 @@ S.BiBRestyle = function()
   if S.BiBHearth then S.BiBHearth.floatDraw() end
   if S.RefreshBiB then S:RefreshBiB(true) end
   if S.RefreshBiBBank then S:RefreshBiBBank() end
+  if own.Loot and own.Loot.redraw then own.Loot.redraw() end
 end
 -- Command Center's theme / font changed while B.O.A.B. is open
 if own.withCC and own.UI and S.UI and S.UI.ApplyTheme and hooksecurefunc then
@@ -1735,16 +1879,17 @@ local function slotLook(b, c)
   local th = TH()
   local nt = b.GetNormalTexture and b:GetNormalTexture()
   if type(nt) ~= "table" or type(nt.SetAlpha) ~= "function" then nt = nil end
-  if c.slot == "blizzard" and not b.bibBar then
+  local mine = c.theme == "own"                         -- (kinds of slots and backgrounds belong to your own colours)
+  if mine and c.slot == "blizzard" and not b.bibBar then
     b.bibBg:SetTexture("Interface\\Buttons\\UI-EmptySlot-Disabled"); b.bibBg:SetTexCoord(0.14, 0.86, 0.14, 0.86); b.bibBg:SetVertexColor(1, 1, 1, 1); b.bibBg:Show()
     if nt then nt:SetAlpha(1); local s = c.size * 64 / 37; nt:ClearAllPoints(); nt:SetPoint("CENTER"); nt:SetSize(s, s) end
   else
     if nt then nt:SetAlpha(0) end
-    if c.slot == "none" then b.bibBg:Hide()
+    if mine and c.slot == "none" then b.bibBg:Hide()
     else
-      local col = c.slot == "custom" and c.slotColor or th.field
+      local col = th.field
       b.bibBg:SetTexCoord(0, 1, 0, 1)
-      b.bibBg:SetColorTexture(col[1], col[2], col[3], c.slot == "custom" and c.slotAlpha or 0.85); b.bibBg:Show()
+      b.bibBg:SetColorTexture(col[1], col[2], col[3], mine and c.slotAlpha or 0.85); b.bibBg:Show()
     end
   end
 end
@@ -1770,10 +1915,11 @@ local function paint(b, r, c)
   end
   b.bibHas = true
   local ef = euiFont() or ""
-  local ek = b.bibBar and ef .. "#" or ef
+  local flat = th.flat and true or false
+  local ek = ef .. (b.bibBar and "#" or "") .. (flat and "+" or "")
   if b.bibFontK ~= ek then
     b.bibFontK = ek
-    local z = (ef ~= "" or b.bibBar) and 0.08 or 0      -- (on the active bar always without the frame drawn in the icon)
+    local z = (flat or b.bibBar) and 0.08 or 0      -- (on the active bar always without the frame drawn in the icon)
     pcall(b.bibIcon.SetTexCoord, b.bibIcon, z, 1 - z, z, 1 - z)
     pcall(b.bibLvl.SetFont, b.bibLvl, ef ~= "" and ef or "Fonts\\FRIZQT__.TTF", 10, "OUTLINE")
     if ef ~= "" then pcall(b.bibCount.SetFont, b.bibCount, ef, 11, "OUTLINE")
@@ -1792,7 +1938,7 @@ local function paint(b, r, c)
   elseif c.quality and (r.quality or 1) >= 2 then
     qr, qg, qb = qColor(r.quality)
     if qr then qr, qg, qb = COL.mix(qr, qg, qb, COL.bright("quality")) end
-  elseif c.slot == "theme" or c.slot == "custom" then qr, qg, qb = th.edge[1], th.edge[2], th.edge[3] end
+  elseif c.theme ~= "own" or c.slot == "theme" then qr, qg, qb = th.edge[1], th.edge[2], th.edge[3] end
   if bad then
     local br, bg, bb = COL.get("bad")
     b.bibBad:SetColorTexture(br, bg, bb, math.min(0.8, 0.38 * COL.bright("bad")))
@@ -1863,19 +2009,19 @@ end
 
 local function applyBackground(c)
   local th = TH()
-  local edge = c.edgeTheme and th.edge or c.edgeColor
-  if c.bg == "theme" then
+  local edge = th.edge
+  local tex = c.theme == "own" and ({ marble = "Interface\\FrameGeneral\\UI-Background-Marble", rock = "Interface\\FrameGeneral\\UI-Background-Rock",
+    dialog = "Interface\\DialogFrame\\UI-DialogBox-Background", dark = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+    tooltip = "Interface\\Tooltips\\UI-Tooltip-Background" })[c.bg]
+  if not tex then
     win.bibTex:Hide()
     UI.Flat(win, th.bg, c.bgAlpha, edge, 1, 2)
   else
-    local tex = ({ marble = "Interface\\FrameGeneral\\UI-Background-Marble", rock = "Interface\\FrameGeneral\\UI-Background-Rock",
-      dialog = "Interface\\DialogFrame\\UI-DialogBox-Background", dark = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
-      tooltip = "Interface\\Tooltips\\UI-Tooltip-Background" })[c.bg]
-    UI.Flat(win, c.bg == "solid" and c.bgColor or { 0, 0, 0 }, c.bg == "solid" and c.bgAlpha or 0, edge, 1, 2)
+    UI.Flat(win, { 0, 0, 0 }, 0, edge, 1, 2)
     if tex then
       win.bibTex:SetTexture(tex, true, true)
       if win.bibTex.SetHorizTile then win.bibTex:SetHorizTile(true); win.bibTex:SetVertTile(true) end
-      win.bibTex:SetVertexColor(c.bgColor[1], c.bgColor[2], c.bgColor[3], c.bgAlpha)
+      win.bibTex:SetVertexColor(c.texColor[1], c.texColor[2], c.texColor[3], c.bgAlpha)
       win.bibTex:Show()
     else win.bibTex:Hide() end
   end
@@ -4281,22 +4427,55 @@ do
   end
 
   local ROUND = HS.lists.round
-  local function own1() local c = cfg(); if c.ownStyle ~= nil then return c.ownStyle end return c.ellesmere == false or c.bg ~= "theme" or c.slot ~= "theme" or c.edgeTheme == false end
+  local function own1() return own.ThemeId() == "own" end
   D.ownStyle = own1
-  local LOOK = { "bg", "slot", "edgeTheme", "ellesmere" }
-  function D.setStyle(on)
-    local c = cfg()
-    if on == own1() then return end
-    if on then
-      local was = type(c.ownLook) == "table" and c.ownLook or { bg = "solid", slot = "custom", edgeTheme = false, ellesmere = c.ellesmere }
-      for _, k in ipairs(LOOK) do if was[k] ~= nil then c[k] = was[k] end end
-    else
-      c.ownLook = {}
-      for _, k in ipairs(LOOK) do c.ownLook[k] = c[k] end
-      c.bg, c.slot, c.edgeTheme, c.ellesmere = "theme", "theme", true, true
+  -- the themes as tiles, each in its own colours
+  local function themes(p)
+    local f = CreateFrame("Frame", nil, p.frame)
+    local tiles, n, tw, thigh = {}, 0, math.floor((IW - 12) / 3), 46
+    f:SetSize(IW, thigh)
+    local function tile(i)
+      local b = CreateFrame("Button", nil, f); b:SetSize(tw, thigh); b:SetPoint("TOPLEFT", (i - 1) % 3 * (tw + 6), -math.floor((i - 1) / 3) * (thigh + 6))
+      b.bg = b:CreateTexture(nil, "BACKGROUND"); b.bg:SetAllPoints()
+      b.top = b:CreateTexture(nil, "ARTWORK"); b.top:SetPoint("TOPLEFT", 1, -1); b.top:SetPoint("TOPRIGHT", -1, -1); b.top:SetHeight(3)
+      b.sq = {}
+      for k = 1, 4 do local t = b:CreateTexture(nil, "ARTWORK"); t:SetSize(11, 11); t:SetPoint("BOTTOMLEFT", 8 + (k - 1) * 14, 6); b.sq[k] = t end
+      b.t = UI:Text(b, "", "small"); b.t:SetPoint("TOPLEFT", 8, -8); b.t:SetWidth(tw - 12); b.t:SetWordWrap(false); b.t:SetJustifyH("LEFT")
+      edgeLines(b)
+      b:SetScript("OnClick", function(self) S.BiBSetTheme(self.id); D.refresh() end)
+      UI:Tip(b, function() return b.name end, function()
+        return b.id == "boab" and "B.O.A.B.'s own look." or b.id == "ellesmere" and "Follows the colours you pick in EllesmereUI." or b.id == "own" and "Pick every colour yourself. The first time it begins with the ones you see now." or nil end)
+      tiles[i] = b
+      return b
     end
-    c.ownStyle = on
-    S.BiBRestyle()
+    D.themeTiles = tiles
+    local r = add(p, f, function() return math.ceil(n / 3) * (thigh + 6) + 4 end, nil, function()
+      n = 0
+      for _, x in ipairs(own.THEMES) do
+        if x[1] ~= "ellesmere" or eui() or own.ThemeId() == "ellesmere" then
+          n = n + 1
+          -- (your own ones begin with what you see now)
+          local b, th, on = tiles[n] or tile(n), own.Look(x[1] == "own" and not cfg().ownSet and own.ThemeId() or x[1]), own.ThemeId() == x[1]
+          b.id, b.name = x[1], x[2]
+          b.bg:SetColorTexture(th.bg[1], th.bg[2], th.bg[3], 1); b.top:SetColorTexture(th.gold[1], th.gold[2], th.gold[3], 1)
+          for k, t in ipairs(b.sq) do local c = k == 4 and th.gold or th.field; t:SetColorTexture(c[1], c[2], c[3], 1) end
+          b.t:SetText(x[2]); b.t:SetTextColor(th.text[1], th.text[2], th.text[3])
+          local e = on and TH().gold or th.edge
+          setEdge(b, e[1], e[2], e[3], 1); b:SetAlpha(on and 1 or 0.8); b:Show()
+        end
+      end
+      for i = n + 1, #tiles do tiles[i]:Hide() end
+      f:SetHeight(math.ceil(n / 3) * (thigh + 6))
+    end)
+    r.name, r.words = "Theme", "look style skin colours ellesmere horde classic fel own dark"
+  end
+  local function recolour() own.SyncTheme(); D.refresh() end
+  local function ownRows(p)
+    swatch(p, "Background colour", val("bgColor"), recolour, own1)
+    swatch(p, "Accent colour (titles, buttons, ticks)", val("ownAccent"), recolour, own1)
+    swatch(p, "Text colour", val("ownText"), recolour, own1)
+    swatch(p, "Border colour", val("edgeColor"), recolour, own1)
+    swatch(p, "Colour of slots and boxes", val("slotColor"), recolour, own1)
   end
   -- (a window you sized yourself: its width is what decides, so that changes)
   function D.perRow()
@@ -4315,21 +4494,25 @@ do
     slide(p, "Slots per row", 4, 30, 1, D.perRow, D.setPerRow)
     slide(p, "Window size", 0.6, 1.6, 0.05, val("scale"), put("scale"), pct)
     slide(p, "Slot corners", 0, 5, 1, val("round"), put("round", both), function(v) return ROUND[math.floor(v + 0.5)] or "" end)
-    head(p, "Colours")
-    p.nameless = "Match my UI, or my own look"
-    choice(p, nil, { { value = false, text = "Match my UI", w = 194, tip = "Follows EllesmereUI when that's on, and the theme without it." }, { value = true, text = "My own colours", w = 194, tip = "Pick the background, border and slots yourself." } }, own1, D.setStyle)
-    select(p, "Background", { { value = "theme", text = "Theme" }, { value = "solid", text = "Solid colour" }, { value = "dark", text = "Dark dialog" }, { value = "dialog", text = "Dialog" },
-      { value = "tooltip", text = "Tooltip" }, { value = "marble", text = "Marble" }, { value = "rock", text = "Rock" } }, val("bg"), put("bg"), own1)
-    swatch(p, "Background colour (tints textures)", val("bgColor"), bags, own1)
-    tick(p, "Border in the theme colour", val("edgeTheme"), put("edgeTheme"), nil, own1)
-    swatch(p, "Border colour", val("edgeColor"), function() cfg().edgeTheme = false; bags() end, own1)
-    select(p, "Slots", { { value = "theme", text = "Theme" }, { value = "custom", text = "Custom colour" }, { value = "blizzard", text = "Game style" }, { value = "none", text = "No background" } },
+    head(p, "Theme")
+    note(p, "For every B.O.A.B. window: bags, bank, settings and the loot windows.", 18)
+    themes(p); ownRows(p)
+    select(p, "Texture behind the bags", { { value = "theme", text = "None" }, { value = "dark", text = "Dark dialog" }, { value = "dialog", text = "Dialog" },
+      { value = "tooltip", text = "Tooltip" }, { value = "marble", text = "Marble" }, { value = "rock", text = "Rock" } }, val("bg"), put("bg", function() bags(); D.refresh() end), own1)
+    swatch(p, "Texture tint", val("texColor"), both, function() return own1() and cfg().bg ~= "theme" end)
+    select(p, "Slots", { { value = "theme", text = "My colour" }, { value = "blizzard", text = "Game style" }, { value = "none", text = "No background" } },
       val("slot"), put("slot", both), own1)
-    swatch(p, "Slot colour", val("slotColor"), function() cfg().slot = "custom"; both() end, own1)
-    tick(p, "EllesmereUI's look for the windows", function() return cfg().ellesmere ~= false end, function(v) cfg().ellesmere = v; S.BiBRestyle() end,
-      "Its dark panel, accent colour, font and flat slots.", function() return own1() and rawget(_G, "EllesmereUI") ~= nil end)
+    buttons(p, { { "Start again from...", 150, function(self)
+      local l = { { text = "My colours begin with those of", title = true } }
+      for _, x in ipairs(own.THEMES) do if x[1] ~= "own" and (x[1] ~= "ellesmere" or eui()) then l[#l + 1] = { text = x[2], func = function()
+        local c, th = cfg(), own.Look(x[1])
+        c.bgColor, c.edgeColor, c.slotColor, c.ownAccent, c.ownText = copy(th.bg), copy(th.edge), copy(th.field), copy(th.gold), copy(th.text)
+        recolour()
+      end } end end
+      UI:Menu(self, l)
+    end, "Puts a theme's colours in, for you to change." } }, own1)
     slide(p, "Background opacity", 0, 1, 0.05, val("bgAlpha"), put("bgAlpha"), pct)
-    slide(p, "Slot opacity", 0, 1, 0.05, val("slotAlpha"), put("slotAlpha", both), pct)
+    slide(p, "Slot opacity", 0, 1, 0.05, val("slotAlpha"), put("slotAlpha", both), pct, own1)
     head(p, "Spacing")
     slide(p, "Between slots", 0, 12, 1, val("spacing"), put("spacing", both), px)
     slide(p, "Between sections", 0, 30, 1, val("gap"), put("gap", both), px)
@@ -4630,7 +4813,7 @@ do
       UI:Confirm(cfg().shareAll and "Put every B.O.A.B. look and sorting option back to how it started, on all your characters?" or "Put this character's B.O.A.B. look and sorting options back to how they started?", function()
         local c = cfg()
         for k, v in pairs(DEF) do if k ~= "on" and k ~= "bankMemory" and k ~= "bankWindow" and k ~= "overfill" and not k:find("^open") then c[k] = copy(v) end end
-        c.ownStyle, c.ownLook = nil, nil
+        c.ownSet = nil
         for _, k in ipairs({ "place", "gridAt" }) do if c.shareAll then c[k] = nil elseif type(c[k]) == "table" then c[k][S.BiBCharKey() or ""] = nil end end
         rebuildTypeRank(); S.BiBRestyle(); HS.floatDraw(); D.refresh()
       end, "Reset")
@@ -4892,7 +5075,7 @@ do
   end
 
   -- the first-time setup (Intro.lua) is made of the same rows
-  D.kit = { IW = IW, W = W, add = add, tick = tick, select = select, slide = slide, colour = colour, swatch = swatch, head = head, note = note, buttons = buttons, choice = choice, flow = flow,
+  D.kit = { themes = function(p) local was = D.themeTiles; themes(p); D.themeTiles = was end, ownRows = ownRows, IW = IW, W = W, add = add, tick = tick, select = select, slide = slide, colour = colour, swatch = swatch, head = head, note = note, buttons = buttons, choice = choice, flow = flow,
     page = newPage, val = val, put = put, px = px, pct = pct, both = both, round = ROUND,
     -- (these keep their lines in D for the settings page: as they were, afterwards)
     bagRows = function(p) local was = D.bagRows; bagRows(p); D.bagRows = was end, itemList = function(p) local was = D.barRows; itemList(p); D.barRows = was end }
@@ -8450,8 +8633,8 @@ do
             b.at:SetText(place(e))
             b.name:ClearAllPoints(); b.name:SetPoint("LEFT", 28, 0); b.name:SetPoint("RIGHT", b.at, "LEFT", -6, 0)
             local r, g, bl = qColor(e.r.quality or 1)
-            b.name:SetTextColor(r or 1, g or 1, bl or 1)
-            b.name:SetText((e.n > 1 and "|cffffffff" .. num(e.n) .. "|r  " or "") .. e.name)
+            b.name:SetTextColor(own.Ink(r or 1, g or 1, bl or 1))
+            b.name:SetText(own.InkText(e.n > 1 and "|cffffffff" .. num(e.n) .. "|r  " or "") .. e.name)
           else
             b.title:SetText(l.head or l.more or l.note)
             if l.note then b.title:SetTextColor(0.55, 0.55, 0.55) else b.title:SetTextColor(th.gold[1], th.gold[2], th.gold[3]) end
@@ -9123,7 +9306,7 @@ local function extrasSection()
       r:ClearAllPoints(); r:SetPoint("TOPLEFT", 12, y); r:SetPoint("RIGHT", -12, 0)
       r.icon:SetTexture(e.icon or QMARK)
       local qc = ITEM_QUALITY_COLORS and e.quality and ITEM_QUALITY_COLORS[e.quality]
-      r.name:SetText((qc and qc.hex or "|cffffffff") .. (e.name or ("Item " .. tostring(e.id))) .. "|r")
+      r.name:SetText(own.InkText(qc and qc.hex or "|cffffffff") .. (e.name or ("Item " .. tostring(e.id))) .. "|r")
       local parts = {}
       if e.ring > 0 then parts[#parts + 1] = "Key ring" end
       if e.bags > 0 then parts[#parts + 1] = "Bags" end

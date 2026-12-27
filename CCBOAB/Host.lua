@@ -322,13 +322,10 @@ SlashCmdList.CCBOAB = function(input)
   if cmd == "minimap" then toggleMinimap() return end
   if cmd == "theme" then
     local t = rest:lower()
-    if S.UI and type(S.UI.THEMES) == "table" and rawget(S.UI.THEMES, t) and t ~= "custom" then
-      S.db.global.theme = t
-      if own.SyncTheme then pcall(own.SyncTheme) end
-      S:Print("Theme: " .. S.UI.THEMES[t].name .. ".")
-    else
-      S:Print("Themes: horde, classic, fel.")
+    for _, x in ipairs(own.THEMES or {}) do
+      if x[1] == t and S.BiBSetTheme then S.BiBSetTheme(t); S:Print("Theme: " .. x[2] .. ".") return end
     end
+    S:Print("Themes: boab, ellesmere, horde, classic, fel, own. You can also pick one in the settings: Look.")
     return
   end
   S:Print("Commands:")
@@ -340,7 +337,7 @@ SlashCmdList.CCBOAB = function(input)
   print("  |cffffff00/boab options|r - look, sorting, what to show, when it opens")
   print("  |cffffff00/boab on|r / |cffffff00off|r - use B.O.A.B. or the game's own bags")
   print("  |cffffff00/boab minimap|r - show / hide the minimap button")
-  print("  |cffffff00/boab theme|r horde / classic / fel - window colours")
+  print("  |cffffff00/boab theme|r boab / ellesmere / horde / classic / fel / own - the look of every window")
 end
 
 ---------------------------------------------------------------------------
@@ -425,7 +422,7 @@ S:On("PLAYER_LOGIN", function()
   local g = S.db.global
   if not g.boabAsked then
     g.boabAsked = true
-    if not (type(g.bib) == "table" and g.bib.on ~= nil) and S.SetBiBOn then pcall(S.SetBiBOn, S, true) end
+    if (own.newBib or not (type(g.bib) == "table" and g.bib.on ~= nil)) and S.SetBiBOn then pcall(S.SetBiBOn, S, true) end
   end
   S:Fire("LOGIN")
   pcall(makeMinimapButton)

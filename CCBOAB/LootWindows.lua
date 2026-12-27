@@ -68,7 +68,13 @@ local function mark(parent, size)
   function m:Set(t) t = L.TYPE[t]; self.t:SetTexture(t.pic); self.t:SetVertexColor(t.col[1], t.col[2], t.col[3], 1); self:Show() end
   return m
 end
-local function hex(q) local r, g, b = K.qColor(q or 1); return string.format("|cff%02x%02x%02x", (r or 1) * 255, (g or 1) * 255, (b or 1) * 255) end
+local function hex(q) local r, g, b = K.qColor(q or 1); r, g, b = own.Ink(r or 1, g or 1, b or 1); return string.format("|cff%02x%02x%02x", r * 255, g * 255, b * 255) end
+-- (one that's picked: red, pale on a bright background so its name can be read)
+local function rowBg(b, on, th)
+  if not on then b.bg:SetColorTexture(th.panel[1], th.panel[2], th.panel[3], 1)
+  elseif own.Bright() then b.bg:SetColorTexture(0.98, 0.72, 0.66, 1)
+  else b.bg:SetColorTexture(0.42, 0.17, 0.12, 1) end
+end
 local function sound(kind) if PlaySound and kind then pcall(PlaySound, kind, "Master") end end
 local KIT = SOUNDKIT or {}
 local function tipFor(owner, link, slot)
@@ -213,8 +219,8 @@ function L.drawLoot()
     local worth = e.r and e.r.id and L.worth(e.r, "higher") or 0
     if e.kind == "item" and e.r and e.r.id then why, col = L.why(e.r) end
     if not e.want then why, col = (L.byHand and "You don't want it: " or "Will be deleted: ") .. e.why, { 1, 0.5, 0.4 } end
-    b.why:SetText(why); if col then b.why:SetTextColor(col[1], col[2], col[3]) end
-    b.price:SetText(worth > 0 and S.BiBMoney(worth) or "")
+    b.why:SetText(why); if col then b.why:SetTextColor(own.Ink(col[1], col[2], col[3])) end
+    b.price:SetText(worth > 0 and S.BiBMoney(worth) or ""); b.price:SetTextColor(own.Ink(0.94, 0.84, 0.54))
     b.bg:SetShown(look ~= "tiles"); b:Paint()
     b.why:SetShown(c.lwWhy and look ~= "tiles"); b.price:SetShown(c.lwPrice); b.name:SetShown(look ~= "tiles")
     b.why:SetWordWrap(look == "cards")
@@ -247,7 +253,7 @@ function L.drawLoot()
     b:ClearAllPoints(); b:SetPoint("TOPLEFT", 8 + (i - 1) * 27, -(y + 20)); b:SetShown(i <= floor((wide - 100) / 27))
   end
   for i = #left + 1, #lw.lefts do lw.lefts[i]:Hide() end
-  lw.stay:SetShown(left[1] ~= nil); lw.rest:SetShown(left[1] ~= nil)
+  lw.stay:SetTextColor(own.Ink(0.75, 0.68, 0.63)); lw.stay:SetShown(left[1] ~= nil); lw.rest:SetShown(left[1] ~= nil)
   lw.stay:ClearAllPoints(); lw.stay:SetPoint("TOPLEFT", 9, -(y + 4)); lw.rest:ClearAllPoints(); lw.rest:SetPoint("TOPRIGHT", -8, -(y + 22))
   if left[1] then y = y + 50 end
   lw.all:SetShown(c.lwAll and #want > 0)
@@ -549,7 +555,7 @@ function L.drawRolls()
     f.name:SetText(hex(x.quality) .. (x.name or "") .. "|r"); f.name:SetWordWrap(false)
     local why, col = "", { 0.7, 0.7, 0.7 }
     if x.r and x.r.id then why, col = L.why(x.r) end
-    f.hint:SetText(why); f.hint:SetTextColor(col[1], col[2], col[3]); f.hint:SetWordWrap(look == "cards")
+    f.hint:SetText(why); f.hint:SetTextColor(own.Ink(col[1], col[2], col[3])); f.hint:SetWordWrap(look == "cards")
     f.hint:SetShown(c.rwHint and look ~= "small"); f.name:SetShown(look ~= "small")
     local ask = not x.me and not x.done
     local st = x.won or x.me and (x.me[1] == 0 and "You passed" or "You: " .. (TYPE_NAME[x.me[1]] or "?") .. (x.me[2] and x.me[2] > 0 and " " .. x.me[2] or "")) or x.done and "The roll is over" or ""
@@ -561,7 +567,7 @@ function L.drawRolls()
       for _, w in ipairs(x.who) do if w[2] == k then t[#t + 1] = (tostring(w[1]):match("^%S+") or w[1]) .. (w[3] and w[3] > 0 and " " .. w[3] or "") end end
       if t[1] then l[#l + 1] = "|cffffd27a" .. TYPE_NAME[k] .. "|r  " .. table.concat(t, ", ") end
     end
-    f.who:SetShown(c.rwWho and look ~= "small" and l[1] ~= nil); f.who:SetTextColor(0.79, 0.72, 0.67)
+    f.who:SetShown(c.rwWho and look ~= "small" and l[1] ~= nil); f.who:SetTextColor(own.Ink(0.79, 0.72, 0.67))
     f.who:SetWidth(W - 20); f.who:SetText(table.concat(l, "\n"))
     local wh = f.who:IsShown() and math.ceil(max(#l * 13, tonumber(clean(f.who:GetStringHeight())) or 0)) + 8 or 0
     local foot = c.rwBar and 20 or 10                      -- (kept when the roll is over: the window doesn't jump)
@@ -964,7 +970,8 @@ function L.drawHelper()
   for i = #l + 1, #fb.wants do fb.wants[i]:Hide() end
   y = y + math.ceil(#l / per) * 44 + 2
   fb.wname:SetText(hex(want.quality) .. want.name .. (want.count > 1 and " x" .. want.count or "") .. "|r")
-  local why, col = L.why(want.r); fb.wwhy:SetText(why); fb.wwhy:SetTextColor(col[1], col[2], col[3])
+  local why, col = L.why(want.r); fb.wwhy:SetText(why); fb.wwhy:SetTextColor(own.Ink(col[1], col[2], col[3]))
+  fb.line:SetTextColor(own.Ink(0.79, 0.72, 0.67)); fb.hint:SetTextColor(own.Ink(0.62, 0.85, 0.91))
   fb.wname:ClearAllPoints(); fb.wname:SetPoint("TOPLEFT", 10, -y); fb.wwhy:ClearAllPoints(); fb.wwhy:SetPoint("TOPLEFT", 10, -(y + 16)); fb.wwhy:SetPoint("RIGHT", -10, 0)
   y = y + 36
   local th = TH()
@@ -974,7 +981,7 @@ function L.drawHelper()
     local b = fb.rows[i] or goRow(i)
     b.r = r; b.icon:Set(r.icon, r.quality, r.count); b.name:SetText(hex(r.quality) .. (r.name or "?") .. "|r"); b.price:SetText(L.money(r.worth))
     local on = i == pickAt
-    b.bg:SetColorTexture(on and 0.42 or th.panel[1], on and 0.17 or th.panel[2], on and 0.12 or th.panel[3], 1)
+    rowBg(b, on, th)
     b:SetShown(not strip or on)
     b:ClearAllPoints()
     if strip then b:SetPoint("TOPLEFT", 36, -y); b:SetPoint("RIGHT", -36, 0) else b:SetPoint("TOPLEFT", 8, -(y + (i - 1) * 34)); b:SetPoint("RIGHT", -8, 0) end
@@ -1115,11 +1122,11 @@ function L.drawClean()
     b.r = r; b:SetShown(r ~= nil)
     if r then
       local on = cl.at ~= 2 and r == cl.r
-      b.bg:SetColorTexture(on and 0.42 or th.panel[1], on and 0.17 or th.panel[2], on and 0.12 or th.panel[3], 1)
+      rowBg(b, on, th)
       b.icon:Set(r.icon, r.quality, r.count); b.name:SetText(hex(r.quality) .. (r.name or "?") .. "|r")
       b.keep:SetShown(cl.at ~= 2)
       b.why:ClearAllPoints(); b.why:SetPoint("RIGHT", cl.at == 2 and -8 or -60, 0); b.why:SetWidth(cl.at == 2 and 220 or 110)
-      if cl.at == 2 then b.why:SetText(r.safe); b.why:SetTextColor(0.66, 0.86, 0.6) else b.why:SetText(L.money(r.worth)); b.why:SetTextColor(1, 1, 1) end
+      if cl.at == 2 then b.why:SetText(r.safe); b.why:SetTextColor(own.Ink(0.66, 0.86, 0.6)) else b.why:SetText(L.money(r.worth)); b.why:SetTextColor(own.Ink(1, 1, 1)) end
     end
   end
   cl.empty:SetText(l[1] and "" or not L.on("ds") and "Switch \"Delete suggestions\" on in Settings > Looting." or cl.at == 2 and "Nothing here." or "Nothing in your bags is worth so little that it should go.")

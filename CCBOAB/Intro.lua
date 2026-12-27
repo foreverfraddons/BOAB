@@ -31,7 +31,7 @@ local function say(p, text, when)
   if t.SetSpacing then t:SetSpacing(2) end
   local h = 20
   kit.add(p, f, function() return h + 12 end, when, function()
-    t:SetText(type(text) == "function" and text() or text)
+    t:SetText(own.InkText(type(text) == "function" and text() or text))
     h = max(14, t:GetStringHeight() or 14); f:SetHeight(h)
   end)
 end
@@ -72,10 +72,8 @@ local STEPS = {
     say(p, "Drag the window by its title, and pull its lower right corner to make it bigger or smaller. A click on the pencil beside its name gives it a name of your own.")
   end },
   { id = "look", name = "Look", icon = "set_look", title = "Colours and shapes", spot = function() return K.win() end, make = function(p)
-    say(p, function() return S.BiBEllesmere and S.BiBEllesmere() and "It follows EllesmereUI's look, or pick your own." or "It follows your theme, or pick your own." end)
-    kit.choice(p, nil, { o(false, "Match my UI", 194), o(true, "My own colours", 194) }, D.ownStyle, D.setStyle)
-    kit.swatch(p, "Background colour", kit.val("bgColor"), function() S:RefreshBiB(true) end, D.ownStyle)
-    kit.swatch(p, "Slot colour", kit.val("slotColor"), function() cfg().slot = "custom"; kit.both() end, D.ownStyle)
+    say(p, "Pick a theme for every B.O.A.B. window, or make your own colours.")
+    kit.themes(p); kit.ownRows(p)
     kit.slide(p, "Slot corners", 0, 5, 1, kit.val("round"), kit.put("round", kit.both), function(v) return kit.round[floor(v + 0.5)] or "" end)
     kit.slide(p, "Between slots", 0, 12, 1, kit.val("spacing"), kit.put("spacing", kit.both), kit.px)
     kit.slide(p, "Background opacity", 0, 1, 0.05, kit.val("bgAlpha"), kit.put("bgAlpha"), kit.pct)
