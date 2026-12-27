@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 62) end
+if S.ModuleRev then S:ModuleRev("BiB", 63) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -158,15 +158,147 @@ do
     table.sort(l)
     return l
   end
-  function P.take(key)
-    local b, set = G().bib, P.all()[key]
-    if type(b) ~= "table" or type(set) ~= "table" then return end
+  -- what isn't a setting but kept by character: copied too when it's ticked (user 2026-12-27: "Copy settings from.. didn't work": it
+  -- had, but his bank tabs, active bar and tracked items stayed behind). own(key) = how many that character has
+  local function rec(t, key) t = G().bib[t]; t = type(t) == "table" and t[key]; return type(t) == "table" and t or {} end
+  local function many(t) local n = 0; for _ in pairs(type(t) == "table" and t or {}) do n = n + 1 end return n end
+  P.PARTS = {
+    { id = "secs", name = "Sections of its own", n = function(k) return many(rec("bagSections", k)) end },
+    { id = "bar", name = "Active bar", n = function(k) return many(rec("activeBar", k)) end },
+    { id = "bank", name = "Bank boxes, tabs and sorting", n = function(k) return many(rec("charBank", k).boxes) end,
+      -- (the bank's own layout and sorting, once it isn't the usual one)
+      more = function(k)
+        local v, d = rec("charBank", k).view, own.BiBBankDEF or {}
+        if type(v) ~= "table" then return false end
+        -- (one that follows the bags still has these two of its own)
+        for q, x in pairs(v) do if (not v.like or q == "noSort" or q == "free") and d[q] ~= nil and type(x) ~= "table" and x ~= d[q] and q ~= "tab" and q ~= "r44" then return true end end
+        return false
+      end },
+    { id = "track", name = "Tracked items and currencies", n = function(k) local r = rec("charBank", k); return many(r.track) + many(r.currencies) end },
+  }
+  -- parts = { [id of PARTS] = true }: these are replaced by the other character's
+  function P.take(key, parts)
+    local b, set, me = G().bib, P.all()[key], P.me()
+    if type(b) ~= "table" or type(set) ~= "table" or not me or key == me or b.shareAll then return end
+    parts = parts or {}
     -- (whether this character uses B.O.A.B. at all stays, and what belongs to its own sections)
     local keep = copy({ on = b.on, order = b.order, emptyWith = b.emptyWith, keepSecs = b.keepSecs })
     P.put(b, set)
-    for _, k in ipairs({ "on", "order", "emptyWith", "keepSecs" }) do b[k] = keep[k] end
-    b.intro = nil
+    b.on, b.intro = keep.on, nil
+    if parts.secs then
+      -- (new numbers: a section belongs to one character, and its number stands in these settings)
+      local l, new = copy(rec("bagSections", key)), {}
+      for _, x in ipairs(l) do
+        if type(x) == "table" and x.id then
+          b.bagSectionNext = (tonumber(b.bagSectionNext) or 0) + 1
+          new[x.id] = "s" .. b.bagSectionNext; x.id = new[x.id]
+        end
+      end
+      b.bagSections = type(b.bagSections) == "table" and b.bagSections or {}
+      b.bagSections[me] = l
+      if type(b.order) == "table" then for i, id in ipairs(b.order) do b.order[i] = new[id] or id end end
+      b.emptyWith = new[b.emptyWith] or b.emptyWith
+      if type(b.keepSecs) == "table" then
+        local t = {}
+        for id, v in pairs(b.keepSecs) do t[new[id] or id] = v end
+        b.keepSecs = t
+      end
+      if type(b.gridAt) == "table" then b.gridAt[me] = nil end
+    elseif P.PARTS[1].n(me) > 0 then b.order, b.emptyWith, b.keepSecs = keep.order, keep.emptyWith, keep.keepSecs
+    else
+      -- (no sections of its own here: the usual ones in the other's order, without the other's own)
+      local not_ = {}
+      for _, x in ipairs(rec("bagSections", key)) do if type(x) == "table" and x.id then not_[x.id] = true end end
+      if type(b.order) == "table" then for i = #b.order, 1, -1 do if not_[b.order[i]] then table.remove(b.order, i) end end end
+      if not_[b.emptyWith] then b.emptyWith = "empty" end
+      if type(b.keepSecs) == "table" then for id in pairs(not_) do b.keepSecs[id] = nil end end
+    end
+    if parts.bar then
+      b.activeBar = type(b.activeBar) == "table" and b.activeBar or {}
+      b.activeBar[me] = copy(rec("activeBar", key))
+    end
+    if parts.bank or parts.track then
+      if S.BiBPerChar then S.BiBPerChar(me) end             -- (its record is there)
+      b.charBank = type(b.charBank) == "table" and b.charBank or {}
+      local mine, theirs = type(b.charBank[me]) == "table" and b.charBank[me] or {}, copy(rec("charBank", key))
+      b.charBank[me] = mine
+      if parts.bank then
+        mine.boxes, mine.view = theirs.boxes or {}, theirs.view or {}
+        mine.view.tab = "main"
+      end
+      if parts.track then mine.track, mine.currencies = theirs.track or {}, theirs.currencies or {} end
+    end
+    local t = { "settings" }
+    for _, x in ipairs(P.PARTS) do if parts[x.id] then t[#t + 1] = x.name:lower() end end
+    G().bibTold = { me = me, from = key, what = table.concat(t, ", ") }      -- (said after the reload)
     P.reload()
+  end
+  S:On("PLAYER_ENTERING_WORLD", function() C_Timer.After(4, function()
+    local t = S.db and own.store and own.store() and G().bibTold
+    if type(t) ~= "table" or t.me ~= P.me() then return end
+    G().bibTold = nil
+    S:Print("Copied from " .. (P.names()[t.from] or S.Short(tostring(t.from))) .. ": " .. t.what .. ".")
+  end) end)
+  -- the names, with the realm where two are the same
+  function P.names()
+    local n, out = { [S.Short(P.me() or "?")] = 1 }, {}
+    for _, k in ipairs(P.others()) do n[S.Short(k)] = (n[S.Short(k)] or 0) + 1 end
+    for _, k in ipairs(P.others()) do out[k] = n[S.Short(k)] > 1 and k or S.Short(k) end
+    return out
+  end
+  function P.menu(anchor)
+    local l, names = { { text = "Take over the settings of", title = true } }, P.names()
+    for _, k in ipairs(P.others()) do l[#l + 1] = { text = names[k], func = function() P.ask(k) end } end
+    if #l == 1 then l[2] = { text = "|cff888888No other character yet: log in on it once.|r", title = true } end
+    (own.UI or S.UI):Menu(anchor, l)
+  end
+  function P.state(x, k) return x.n(k) .. (x.more and x.more(k) and "+" or "") end
+  local win
+  function P.ask(key)
+    local UI, me = own.UI or S.UI, P.me()
+    if not me then return end
+    if not win then
+      win = UI:Window("CC_BOABCopy", "Copy settings", 360, 300)
+      win.text = UI:Text(win, ""); win.text:SetPoint("TOPLEFT", 18, -42); win.text:SetWidth(324); win.text:SetJustifyH("LEFT"); win.text:SetWordWrap(true)
+      win.ticks = {}
+      for i, x in ipairs(P.PARTS) do
+        local c = UI:Check(win, x.name, false)
+        c.note = UI:Text(win, "", "small"); c.note:SetPoint("TOPLEFT", c, "BOTTOMLEFT", 26, 2); c.note:SetWidth(296); c.note:SetJustifyH("LEFT"); c.note:SetWordWrap(true)
+        win.ticks[i] = c
+      end
+      win.yes = UI:PrimaryButton(win, "Copy, reload", 130, 26, function()
+        local parts, now = {}, P.me()
+        if G().bib.shareAll then win:Hide(); S:Print("Nothing copied: all your characters share one set-up now.") return end
+        -- (something put on the bar or in the bank since it opened: ask again, with what's there now)
+        for i, x in ipairs(P.PARTS) do if win.ticks[i].mine ~= P.state(x, now) then P.ask(win.key) return end end
+        for i, x in ipairs(P.PARTS) do if win.ticks[i]:IsShown() and win.ticks[i]:GetChecked() then parts[x.id] = true end end
+        win:Hide(); P.take(win.key, parts)
+      end)
+      win.yes:SetPoint("BOTTOMRIGHT", win, "BOTTOM", -6, 16)
+      win.no = UI:Button(win, "Cancel", 130, 26, function() win:Hide() end); win.no:SetPoint("BOTTOMLEFT", win, "BOTTOM", 6, 16)
+    end
+    win.key = key
+    local from, to = P.names()[key] or S.Short(key), S.Short(me)
+    local any
+    for _, x in ipairs(P.PARTS) do if P.state(x, key) ~= "0" or x.more and x.more(me) then any = true end end
+    win.text:SetText("Give " .. to .. " the settings of " .. from .. ": look, layout, sorting, looting and everything else in the settings. " .. to .. "'s own ones are replaced." .. (P.PARTS[1].n(me) > 0 and P.PARTS[1].n(key) == 0 and " Its own sections and their order stay." or "") .. (any and "\n\nAlso copy:" or ""))
+    local y = -42 - math.max(28, win.text:GetStringHeight() or 28) - 8
+    for i, x in ipairs(P.PARTS) do
+      local c, theirs, mine = win.ticks[i], x.n(key), x.n(me)
+      local tm, mm = x.more and x.more(key), x.more and x.more(me)
+      local on = theirs > 0 or tm or mm or false
+      c.mine = P.state(x, me)
+      c:SetShown(on); c.note:SetShown(on)
+      if on then
+        c:ClearAllPoints(); c:SetPoint("TOPLEFT", 18, y)
+        c:SetChecked(mine == 0 and not mm)
+        local a = from .. " has " .. (theirs > 0 and theirs .. (tm and " and its own sorting" or "") or tm and "its own sorting" or "the usual sorting")
+        c.note:SetText((mine > 0 or mm) and "|cffffd27a" .. a .. ". Replaces " .. (mine > 0 and "the " .. mine .. (mm and " and the sorting " or " ") .. to .. " has" or to .. "'s own sorting") .. ".|r"
+          or "|cff999999" .. a .. ", " .. to .. " has none.|r")
+        y = y - 24 - math.max(14, c.note:GetStringHeight() or 14)
+      end
+    end
+    win:SetHeight(-y + 58); win:Show(); win:Raise()
   end
 end
 local filled, filledAt                 -- (asked for a thousand times in one drawing: the defaults are looked through once a frame)
@@ -4489,19 +4621,8 @@ do
         UI:Confirm("Give every character its own set-up again?\n\n" .. S.Short(P.me()) .. " gets back what it had before. The interface reloads for that.", function() if S.BiBSetShare(false) then P.reload() else D.refresh() end end, "Yes, reload")
       else S.BiBSetShare(false); D.refresh() end
     end, "Off: each character has its own settings, sections, active bar, bank boxes, tracked items and currencies. On: they are the same on every character. (Guild banks are always shared.)")
-    buttons(p, { { "Copy settings from...", 160, function(self)
-      local l = { { text = "Take over the settings of", title = true } }
-      local n = { [S.Short(own.Sets.me() or "?")] = 1 }
-      for _, k in ipairs(own.Sets.others()) do n[S.Short(k)] = (n[S.Short(k)] or 0) + 1 end
-      for _, k in ipairs(own.Sets.others()) do
-        local name = n[S.Short(k)] > 1 and k or S.Short(k)         -- (the same name on two realms)
-        l[#l + 1] = { text = name, func = function()
-          UI:Confirm("Give " .. S.Short(own.Sets.me() or "?") .. " the settings of " .. name .. "?\n\nThis character's settings are replaced. Its sections, active bar, bank boxes, tracked items and currencies stay. The interface reloads for that.", function() own.Sets.take(k) end, "Copy, reload")
-        end }
-      end
-      if #l == 1 then l[2] = { text = "|cff888888No other character yet: log in on it once.|r", title = true } end
-      UI:Menu(self, l)
-    end, "Look, sorting, looting and everything else in these settings, as that character has them." } }, function() return not cfg().shareAll end)
+    buttons(p, { { "Copy settings from...", 160, function(self) own.Sets.menu(self)
+    end, "Look, sorting, looting and everything else in these settings, as that character has them. You choose whether its sections, active bar, bank boxes and tracked items come along." } }, function() return not cfg().shareAll end)
     buttons(p, { { "Setup guide...", 160, function() S:ShowBiBSetup() end, "The walk through everything B.O.A.B. does that new characters start with. It begins with what you have now." } })
     head(p, "Opens by itself at")
     for _, x in ipairs({ { "openVendor", "Vendors" }, { "openMail", "The mailbox" }, { "openBank", "The bank" }, { "openAH", "The auction house" }, { "openTrade", "Trading with a player" } }) do tick(p, x[2], val(x[1]), put(x[1])) end

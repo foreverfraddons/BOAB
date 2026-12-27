@@ -54,14 +54,7 @@ local STEPS = {
     local function others() return not cfg().shareAll and #own.Sets.others() > 0 end
     kit.head(p, "Been here before?", others)
     say(p, "Take over the settings of another character and you're done.", others)
-    kit.buttons(p, { { "Copy settings from...", 170, function(self)
-      local l = { { text = "Take over the settings of", title = true } }
-      for _, k in ipairs(own.Sets.others()) do
-        l[#l + 1] = { text = k:gsub("%-$", ""), func = function()
-          UI:Confirm("Give this character the settings of " .. k:gsub("%-$", "") .. "?\n\nThe setup ends here, and the interface reloads.", function() own.Sets.take(k) end, "Copy, reload")
-        end }
-      end
-      UI:Menu(self, l)
+    kit.buttons(p, { { "Copy settings from...", 170, function(self) own.Sets.menu(self)
     end } }, others)
   end },
   { id = "layout", name = "Layout", icon = "set_layout", title = "How your bags look", spot = function() return K.win() end, make = function(p)
