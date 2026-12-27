@@ -13,9 +13,11 @@ local floor, max, min = math.floor, math.max, math.min
 -- Pieces
 ---------------------------------------------------------------------------
 -- a small window: a title bar to drag it by, its place kept in cfg().loot[key]
+-- how big: "lwPoint" goes with "lwSize" and so on
+local function size(key) return max(0.6, min(1.6, tonumber(L.c()[key:sub(1, 2) .. "Size"]) or 1)) end
 local function place(f, key, dx, dy)
   local p = L.c()[key]
-  f:ClearAllPoints()
+  f:SetScale(size(key)); f:ClearAllPoints()
   if type(p) == "table" and tonumber(p[1]) and tonumber(p[2]) then
     local s = f:GetScale() or 1
     f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", p[1] / s, p[2] / s)
@@ -262,7 +264,7 @@ function L.showLoot(auto, ex)
       for _, e in pairs(L.loot) do if not e.gone then any = true end end
       if not L.open or not any or c.lwShut and not L.byHand and L.done() then return end
     end
-    lw:SetScale(max(0.6, min(1.6, tonumber(c.lwSize) or 1)))
+    lw:SetScale(size("lwPoint"))
     local name = showing and "An example" or nil
     if not name then
       local ok, n = pcall(function() return clean(UnitIsDead("target")) and clean(UnitName("target")) or nil end)
@@ -288,19 +290,126 @@ do
 end
 
 ---------------------------------------------------------------------------
+-- Boxes with rounded corners, the way Questicus draws them (user 2026-12-26: "rounded like questicus"; from Questicus\Theme.lua).
+-- A fill is four corners, a strip at the top, one at the bottom and the middle; a border four lines of whole screen pixels and four
+-- arcs. Media\UI\corners has every corner from 1 to 24 pixels in its own size, so nothing is blurred
+---------------------------------------------------------------------------
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+local MOST = 24
+local FLIP = { TL = { false, false }, TR = { true, false }, BL = { false, true }, BR = { true, true } }
+local FILL, EDGE = { "C", "T", "B", "TL", "TR", "BL", "BR" }, { "T", "B", "L", "R", "TL", "TR", "BL", "BR" }
+-- as round as Questicus is set to while it's there (slight, round or square); slight without it, as it comes
+local function corners()
+  local q = rawget(_G, "Questicus")
+  local ok, v = pcall(function() return type(q) == "table" and q.T and q.T.Corners and q.T.Corners() end)
+  return ok and (v == "round" or v == "square") and v or "slight"
+end
+local function scaleOf(f) local s = f.GetEffectiveScale and clean(f:GetEffectiveScale()); return type(s) == "number" and s > 0 and s or 1 end
+local function pixel(f)
+  local h
+  if GetPhysicalScreenSize then h = select(2, GetPhysicalScreenSize()) end
+  return 768 / (type(h) == "number" and h > 0 and h or 768) / scaleOf(f)
+end
+local Box = {}
+Box.__index = Box
+function Box:Uses(k) if self.n > 0 then return true end if self.fill then return k == "C" end return #k == 1 end
+function Box:SetVertexColor(r, g, b, a) self:Layout(); for _, t in pairs(self.p) do t:SetVertexColor(r, g, b, a or 1) end end
+function Box:SetShown(on) self.on = on and true or false; for k, t in pairs(self.p) do t:SetShown(self.on and self:Uses(k)) end end
+function Box:Layout()
+  local f, i, p, how = self.f, self.inset, self.p, corners()
+  local px, scale = pixel(f), scaleOf(f)
+  local r = how == "square" and 0 or how == "slight" and (self.r0 >= 9 and 5 or min(4, self.r0)) or self.r0
+  local k = min(3, max(1, math.floor(1 / px + 0.5)))        -- (a thin line: two or three pixels on a big screen)
+  local one = k * px
+  local n = r > 0 and max(2 * k, math.floor(r / px + 0.5)) or 0
+  local w, h = clean(f:GetWidth()), clean(f:GetHeight())
+  if type(w) == "number" and type(h) == "number" and w > 0 and h > 0 then
+    n = max(0, min(n, math.floor((min(w, h) / 2 - i) / px + 0.001)))
+    if n < 2 * k then n = 0 end
+  end
+  if self.n == n and self.scale == scale and self.one == one then return end      -- (its pieces hang on the sides: another size alone changes nothing)
+  self.n, self.scale, self.one = n, scale, one
+  r = n * px
+  local lines = n > 0 and n <= self.thick * k and 1 or self.thick
+  local th = lines * one
+  local m = max(1, min(n, MOST))
+  local row = self.fill and 0 or max(1, min(7, math.floor(lines * k * m / max(n, 1) + 0.5)))
+  local u0, v0 = (m * (m - 1) / 2 + 2 * (m - 1) + 1) / 512, (row * 32 + 1) / 256
+  local u1, v1 = u0 + m / 512, v0 + m / 256
+  for part, t in pairs(p) do
+    t:ClearAllPoints()
+    if FLIP[part] and n > 0 then
+      local x, y = FLIP[part][1], FLIP[part][2]
+      t:SetTexCoord(x and u1 or u0, x and u0 or u1, y and v1 or v0, y and v0 or v1)
+      t:SetSize(r, r)
+    end
+  end
+  if n > 0 then
+    p.TL:SetPoint("TOPLEFT", f, "TOPLEFT", i, -i); p.TR:SetPoint("TOPRIGHT", f, "TOPRIGHT", -i, -i)
+    p.BL:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", i, i); p.BR:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -i, i)
+  end
+  if self.fill then
+    p.C:SetPoint("TOPLEFT", f, "TOPLEFT", i, -i - r); p.C:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -i, i + r)
+    p.T:SetPoint("TOPLEFT", f, "TOPLEFT", i + r, -i); p.T:SetPoint("TOPRIGHT", f, "TOPRIGHT", -i - r, -i); p.T:SetHeight(max(one, r))
+    p.B:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", i + r, i); p.B:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -i - r, i); p.B:SetHeight(max(one, r))
+  else
+    local e, x = n > 0 and r or th, n > 0 and r or 0        -- (square: the sides stand between the other two)
+    p.T:SetPoint("TOPLEFT", f, "TOPLEFT", i + x, -i); p.T:SetPoint("TOPRIGHT", f, "TOPRIGHT", -i - x, -i); p.T:SetHeight(th)
+    p.B:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", i + x, i); p.B:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -i - x, i); p.B:SetHeight(th)
+    p.L:SetPoint("TOPLEFT", f, "TOPLEFT", i, -i - e); p.L:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", i, i + e); p.L:SetWidth(th)
+    p.R:SetPoint("TOPRIGHT", f, "TOPRIGHT", -i, -i - e); p.R:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -i, i + e); p.R:SetWidth(th)
+  end
+  self:SetShown(self.on)
+end
+-- kind: "fill", or how thick the border is. on: the frame that draws it, where f is only the place
+local function box(f, kind, layer, sub, radius, inset, on)
+  local fill = kind == "fill"
+  local s = setmetatable({ f = f, r0 = radius, inset = inset or 0, p = {}, fill = fill, thick = fill and 1 or kind, on = true, n = -1 }, Box)
+  for _, k in ipairs(fill and FILL or EDGE) do
+    local t = (on or f):CreateTexture(nil, layer, nil, sub)
+    t:SetTexture(FLIP[k] and own.MEDIA .. "UI\\corners" or WHITE)
+    s.p[k] = t
+  end
+  s:Layout()
+  f:HookScript("OnSizeChanged", function() s:Layout() end)
+  return s
+end
+-- a button of the same kind: :SetText, :Paint(colour of its text)
+local function roundButton(parent, fn)
+  local b = CreateFrame("Button", nil, parent)
+  b.bg, b.edge = box(b, "fill", "BACKGROUND", 1, 6), box(b, 1, "BORDER", 7, 6)
+  b.fs = UI:Text(b, ""); b.fs:SetPoint("CENTER"); b.fs:SetJustifyH("CENTER"); b.fs:SetWordWrap(false)
+  function b:SetText(t) self.fs:SetText(t) end
+  function b:GetText() return self.fs:GetText() end
+  function b:Paint(col)
+    if col then self.col = col end
+    local th, on = TH(), self:IsEnabled()
+    local e = on and self.hot and th.gold or th.edge
+    self.bg:SetVertexColor(th.panel[1], th.panel[2], th.panel[3], 1); self.edge:SetVertexColor(e[1], e[2], e[3], 1)
+    self.fs:SetTextColor(self.col[1], self.col[2], self.col[3]); self:SetAlpha(on and 1 or 0.4)
+  end
+  b:SetScript("OnEnter", function(self) self.hot = true; self:Paint() end)
+  b:SetScript("OnLeave", function(self) self.hot = nil; self:Paint() end)
+  b:SetScript("OnClick", function(self) if PlaySound and SOUNDKIT and SOUNDKIT.U_CHAT_SCROLL_BUTTON then PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON) end fn(self) end)
+  return b
+end
+
+---------------------------------------------------------------------------
 -- Roll windows
 ---------------------------------------------------------------------------
 local rw, rolls = nil, {}                              -- rolls: { id, link, r, name, icon, count, quality, need, greed, trans, left, max, me, who, won, gone, ex }
 local TYPE_NAME = { [0] = "Pass", [1] = "Need", [2] = "Greed", [3] = "Disenchant", [4] = "Transmog" }
 local BTN = { { 1, "Need", { 0.56, 0.81, 0.48 } }, { 2, "Greed", { 0.94, 0.84, 0.54 } }, { 0, "Pass", { 0.85, 0.65, 0.6 } } }
 -- the game's own roll windows can't be seen or clicked while B.O.A.B.'s are on
-local quiet = {}
+local quiet, had = {}, {}                              -- had: the rolls B.O.A.B. has shown
 local function mouseOff(f, l)
   if f.IsMouseEnabled and f:IsMouseEnabled() then l[#l + 1] = f; f:EnableMouse(false) end
   if f.GetChildren then for _, x in ipairs({ f:GetChildren() }) do mouseOff(x, l) end end
 end
 local function hush(f)
-  local on = S.db and L.c().rw or false
+  -- (one that B.O.A.B. doesn't show stays: there must always be a window to roll in)
+  local id = clean(f.rollID)
+  local on = S.db and L.c().rw and (id == nil or had[id]) or false
   if on then quiet[f] = quiet[f] or {}; f:SetAlpha(0); mouseOff(f, quiet[f])
   elseif quiet[f] then f:SetAlpha(1); for _, x in ipairs(quiet[f]) do x:EnableMouse(true) end; quiet[f] = nil end
 end
@@ -309,9 +418,12 @@ for i = 1, 4 do
   if type(f) == "table" and f.HookScript then f:HookScript("OnShow", function(self) pcall(hush, self) end) end
 end
 local adopt
+local function hushFrames()
+  for i = 1, 4 do local f = rawget(_G, "GroupLootFrame" .. i); if type(f) == "table" and f.IsShown and f:IsShown() then pcall(hush, f) end end
+end
 function L.hushAll()
   if S.db and L.c().rw then adopt() end                  -- (switched on in the middle of a roll: ours first)
-  for i = 1, 4 do local f = rawget(_G, "GroupLootFrame" .. i); if type(f) == "table" and f.IsShown and f:IsShown() then pcall(hush, f) end end
+  hushFrames()
   if not L.c().rw then for i = #rolls, 1, -1 do if not rolls[i].ex then table.remove(rolls, i) end end; if L.drawRolls then L.drawRolls() end end
 end
 local function answer(x, how)
@@ -325,27 +437,61 @@ local function answer(x, how)
 end
 local function newRoll(i)
   local f = CreateFrame("Frame", nil, rw)
-  K.edgeLines(f)
-  f.bg = f:CreateTexture(nil, "BACKGROUND"); f.bg:SetAllPoints()
+  -- as a window of Questicus: a soft shadow, a rounded body, a border two thick and a black hairline round it
+  local sh = CreateFrame("Frame", nil, f); sh:SetPoint("TOPLEFT", -14, 14); sh:SetPoint("BOTTOMRIGHT", 14, -16); sh:SetFrameLevel(max(0, f:GetFrameLevel() - 1))
+  sh.t = sh:CreateTexture(nil, "BACKGROUND"); sh.t:SetAllPoints(); sh.t:SetTexture(own.MEDIA .. "UI\\glow"); sh.t:SetVertexColor(0, 0, 0, 0.6)
+  f.bg, f.edge = box(f, "fill", "BACKGROUND", -8, 8), box(f, 2, "BORDER", 7, 8)
+  local o = CreateFrame("Frame", nil, f); o:SetPoint("TOPLEFT", -1, 1); o:SetPoint("BOTTOMRIGHT", 1, -1)
+  box(o, 1, "BORDER", 6, 9):SetVertexColor(0, 0, 0, 1)
   f:EnableMouse(true); f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", function() rw:StartMoving() end)
   f:SetScript("OnDragStop", function() rw:StopMovingOrSizing(); keep(rw, "rwPoint") end)
-  f.icon = icon(f, 36); f.icon:EnableMouse(true)
-  f.icon:SetScript("OnEnter", function(self)
-    if not f.x then return end
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    if f.x.ex or not pcall(GameTooltip.SetLootRollItem, GameTooltip, f.x.id) then pcall(GameTooltip.SetHyperlink, GameTooltip, f.x.link or "item:" .. (f.x.r and f.x.r.id or 0)) end
+  -- everybody's full name and number
+  f:SetScript("OnEnter", function(self)
+    if not (self.x and self.x.who[1]) then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine(self.x.name or "", K.qColor(self.x.quality))
+    for _, w in ipairs(self.x.who) do GameTooltip:AddDoubleLine(w[1], (TYPE_NAME[w[2]] or "") .. (w[3] and w[3] > 0 and " " .. w[3] or ""), 1, 1, 1, 0.8, 0.8, 0.8) end
     GameTooltip:Show()
   end)
-  f.icon:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- the item: its picture with rounded corners and the border of its quality
+  local ic = CreateFrame("Frame", nil, f)
+  ic.tex = ic:CreateTexture(nil, "ARTWORK"); ic.tex:SetPoint("TOPLEFT", 1, -1); ic.tex:SetPoint("BOTTOMRIGHT", -1, 1); ic.tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  ic.edge = box(ic, 1, "OVERLAY", 2, 6)
+  ic.n = ic:CreateFontString(nil, "OVERLAY"); ic.n:SetFont("Fonts\\FRIZQT__.TTF", 11, "OUTLINE"); ic.n:SetPoint("BOTTOMRIGHT", -2, 3)
+  if ic.CreateMaskTexture and ic.tex.AddMaskTexture then
+    local ok, m = pcall(ic.CreateMaskTexture, ic)
+    if ok and m and pcall(m.SetTexture, m, own.MEDIA .. "UI\\box", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE") then m:SetAllPoints(ic.tex); ic.mask = m end
+  end
+  function ic:Set(tex, q, n)
+    self.tex:SetTexture(tex or QMARK)
+    local want = self.mask and corners() ~= "square" or false
+    if want ~= (self.masked or false) and pcall(want and self.tex.AddMaskTexture or self.tex.RemoveMaskTexture, self.tex, self.mask) then self.masked = want end
+    local r, g, b = K.qColor(q or 1)
+    self.edge:SetVertexColor(r or 1, g or 1, b or 1, 1)
+    self.n:SetText(n and n > 1 and n or "")
+  end
+  f.icon = ic; ic:EnableMouse(true); ic:RegisterForDrag("LeftButton")
+  ic:SetScript("OnDragStart", f:GetScript("OnDragStart")); ic:SetScript("OnDragStop", f:GetScript("OnDragStop"))
+  ic:SetScript("OnEnter", function(self)
+    if not f.x then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if f.x.ex or f.x.kept or not pcall(GameTooltip.SetLootRollItem, GameTooltip, f.x.id) then pcall(GameTooltip.SetHyperlink, GameTooltip, f.x.link or "item:" .. (f.x.r and f.x.r.id or 0)) end
+    GameTooltip:Show()
+  end)
+  ic:SetScript("OnLeave", function() GameTooltip:Hide() end)
   f.name, f.hint, f.state, f.who, f.secs = UI:Text(f, ""), UI:Text(f, "", "small"), UI:Text(f, "", "small"), UI:Text(f, "", "small"), UI:Text(f, "", "small", "RIGHT")
+  f.who:SetWordWrap(true); if f.who.SetSpacing then f.who:SetSpacing(2) end
   f.btns = {}
   for k, t in ipairs(BTN) do
-    local b = UI:Button(f, t[2], 60, 22, function() if f.x then answer(f.x, t[1] == 2 and f.x.trans and 4 or t[1]) end end)
-    b.col = t[3]; f.btns[k] = b
+    local b = roundButton(f, function() if f.x then answer(f.x, t[1] == 2 and f.x.trans and 4 or t[1]) end end)
+    b.col = t[3]; b:SetText(t[2]); f.btns[k] = b
   end
-  f.barBg = f:CreateTexture(nil, "ARTWORK"); f.barBg:SetPoint("BOTTOMLEFT", 2, 2); f.barBg:SetPoint("BOTTOMRIGHT", -2, 2); f.barBg:SetHeight(4)
-  f.bar = f:CreateTexture(nil, "ARTWORK", nil, 1); f.bar:SetPoint("BOTTOMLEFT", 2, 2); f.bar:SetHeight(4)
+  -- the time left: a thin bar with round ends, in a place of its own
+  f.barBg = CreateFrame("Frame", nil, f); f.barBg:SetHeight(4)
+  f.barBg.b = box(f.barBg, "fill", "ARTWORK", 0, 2)
+  f.bar = CreateFrame("Frame", nil, f.barBg); f.bar:SetPoint("TOPLEFT"); f.bar:SetPoint("BOTTOMLEFT")
+  f.bar.b = box(f.bar, "fill", "ARTWORK", 1, 2, 0, f.barBg)
   rw.rows[i] = f
   return f
 end
@@ -355,9 +501,13 @@ local function tick()
   for i = #rolls, 1, -1 do
     local x = rolls[i]
     local ms = x.ex and (x.ends - now) * 1000 or not x.done and GetLootRollTimeLeft and tonumber(clean(GetLootRollTimeLeft(x.id))) or 0
+    -- (from before a /reload, or you have rolled and the others haven't: the game doesn't say any more, so by the clock)
+    if (x.kept or x.me) and not x.ex and not x.done and ms <= 0 then ms = (x.ends - now) * 1000 end
+    if not x.ex and not x.done and now > x.ends + 3 and ms <= 0 then x.done = now; redraw = true end      -- (nobody told us it's over)
     x.left = max(0, min(x.max, ms))
     if x.ex then
-      if not x.done and (now >= x.ends or x.me and #x.who >= 2) then
+      if x.still then x.left = x.max * 0.7
+      elseif not x.done and (now >= x.ends or x.me and #x.who >= 2) then
         x.done, x.won = now, x.me and x.me[1] ~= 0 and "You won it" or "Tamsin won with Need 62"; redraw = true
       elseif #x.who < 2 and now > x.ends - x.max / 1000 + 2 * (#x.who + 1) then x.who[#x.who + 1] = #x.who == 0 and { "Tamsin", 1, 62 } or { "Orrik", 2, 88 }; redraw = true end
     end
@@ -367,7 +517,8 @@ local function tick()
   for _, f in ipairs(rw.rows) do
     local x = f.x
     if f:IsShown() and x then
-      f.bar:SetWidth(max(1, (f:GetWidth() - 4) * (x.left or 0) / max(1, x.max)))
+      local part = (x.left or 0) / max(1, x.max)
+      f.bar:SetWidth(max(0.001, (f:GetWidth() - 20) * part)); f.bar.b:SetShown(part > 0)
       f.secs:SetText(not x.done and c.rwBar and math.ceil((x.left or 0) / 1000) .. "s" or "")
     end
   end
@@ -376,20 +527,23 @@ function L.drawRolls()
   if not rw then return end
   local c = L.c()
   local look, n = c.rwLook, #rolls
+  rw.want = n > 0
   rw:SetShown(n > 0)
   if n == 0 then return end
   local th = TH()
   local W = max(180, min(460, tonumber(c.rwWide) or 300))
   if look == "cards" then W = max(170, W * 0.62) elseif look == "small" then W = max(210, W * 0.8) end
-  local at = 0
+  local at, high = 0, 0
   for i, x in ipairs(rolls) do
     local f = rw.rows[i] or newRoll(i)
     f.x = x
     local qr, qg, qb = K.qColor(x.quality)
-    f.bg:SetColorTexture(th.bg[1], th.bg[2], th.bg[3], 0.96)
-    if c.rwEdge and qr then K.setEdge(f, qr, qg, qb, 1) else K.setEdge(f, th.edge[1], th.edge[2], th.edge[3], 1) end
-    f.barBg:SetColorTexture(th.field[1], th.field[2], th.field[3], 1); f.bar:SetColorTexture(th.gold[1], th.gold[2], th.gold[3], 1)
-    f.barBg:SetShown(c.rwBar and not x.done); f.bar:SetShown(c.rwBar and not x.done)
+    f.bg:SetVertexColor(th.bg[1], th.bg[2], th.bg[3], 0.97)
+    if c.rwEdge and qr then f.edge:SetVertexColor(qr, qg, qb, 1) else f.edge:SetVertexColor(th.edge[1], th.edge[2], th.edge[3], 1) end
+    f.barBg.b:SetVertexColor(th.field[1], th.field[2], th.field[3], 1); f.bar.b:SetVertexColor(th.gold[1], th.gold[2], th.gold[3], 1)
+    local bar = c.rwBar and not x.done
+    f.barBg:SetShown(bar); f.barBg:ClearAllPoints(); f.barBg:SetPoint("BOTTOMLEFT", 10, 8); f.barBg:SetPoint("BOTTOMRIGHT", -10, 8)
+    for _, t in pairs(f.bar.b.p) do t:SetAlpha(bar and 1 or 0) end
     for _, t in ipairs({ f.icon, f.name, f.hint, f.state, f.who, f.secs }) do t:ClearAllPoints() end
     f.icon:Set(x.icon, x.quality, x.count)
     f.name:SetText(hex(x.quality) .. (x.name or "") .. "|r"); f.name:SetWordWrap(false)
@@ -400,51 +554,58 @@ function L.drawRolls()
     local ask = not x.me and not x.done
     local st = x.won or x.me and (x.me[1] == 0 and "You passed" or "You: " .. (TYPE_NAME[x.me[1]] or "?") .. (x.me[2] and x.me[2] > 0 and " " .. x.me[2] or "")) or x.done and "The roll is over" or ""
     f.state:SetText(st); f.state:SetShown(not ask); f.state:SetTextColor(1, 0.82, 0.48)
+    -- who rolled: first names (all of it is in the tooltip), as many lines as it needs
     local l = {}
     for _, k in ipairs({ 1, 4, 2, 0 }) do
       local t = {}
-      for _, w in ipairs(x.who) do if w[2] == k then t[#t + 1] = w[1] .. (w[3] and w[3] > 0 and " " .. w[3] or "") end end
-      if t[1] then l[#l + 1] = TYPE_NAME[k] .. ": " .. table.concat(t, ", ") end
+      for _, w in ipairs(x.who) do if w[2] == k then t[#t + 1] = (tostring(w[1]):match("^%S+") or w[1]) .. (w[3] and w[3] > 0 and " " .. w[3] or "") end end
+      if t[1] then l[#l + 1] = "|cffffd27a" .. TYPE_NAME[k] .. "|r  " .. table.concat(t, ", ") end
     end
-    f.who:SetText(table.concat(l, "\n")); f.who:SetShown(c.rwWho and look ~= "small" and l[1] ~= nil); f.who:SetTextColor(0.79, 0.72, 0.67)
-    local wh = f.who:IsShown() and #l * 13 + 4 or 0
+    f.who:SetShown(c.rwWho and look ~= "small" and l[1] ~= nil); f.who:SetTextColor(0.79, 0.72, 0.67)
+    f.who:SetWidth(W - 20); f.who:SetText(table.concat(l, "\n"))
+    local wh = f.who:IsShown() and math.ceil(max(#l * 13, tonumber(clean(f.who:GetStringHeight())) or 0)) + 8 or 0
+    local foot = c.rwBar and 20 or 10                      -- (kept when the roll is over: the window doesn't jump)
     f.btns[1]:SetEnabled(x.need ~= false); f.btns[2]:SetEnabled(x.greed ~= false or x.trans); f.btns[2]:SetText(x.trans and "Transmog" or "Greed")
     local h
-    for k, b in ipairs(f.btns) do b:SetShown(ask); b:ClearAllPoints(); if b:IsEnabled() then b.fs:SetTextColor(b.col[1], b.col[2], b.col[3]) end end
+    for k, b in ipairs(f.btns) do b:SetShown(ask); b:ClearAllPoints(); b:Paint() end
     if look == "bars" then
-      f.icon:SetSize(38, 38); f.icon:SetPoint("TOPLEFT", 8, -8)
-      f.secs:SetPoint("TOPRIGHT", -8, -10)
-      f.name:SetJustifyH("LEFT"); f.name:SetPoint("TOPLEFT", 54, c.rwHint and -10 or -19); f.name:SetPoint("RIGHT", -38, 0)
-      f.hint:SetJustifyH("LEFT"); f.hint:SetPoint("TOPLEFT", 54, -27); f.hint:SetPoint("RIGHT", -8, 0)
-      local bw = (W - 28) / 3
-      for k, b in ipairs(f.btns) do b:SetSize(bw, 22); b:SetPoint("TOPLEFT", 8 + (k - 1) * (bw + 6), -52) end
-      f.state:SetJustifyH("LEFT"); f.state:SetPoint("TOPLEFT", 8, -57); f.state:SetPoint("RIGHT", -8, 0)
-      f.who:SetJustifyH("LEFT"); f.who:SetPoint("TOPLEFT", 8, -79); f.who:SetPoint("RIGHT", -8, 0)
-      h = 84 + wh
+      f.icon:SetSize(40, 40); f.icon:SetPoint("TOPLEFT", 10, -10)
+      f.secs:SetPoint("TOPRIGHT", -11, -12)
+      f.name:SetJustifyH("LEFT"); f.name:SetPoint("TOPLEFT", 60, c.rwHint and -13 or -22); f.name:SetPoint("RIGHT", -42, 0)
+      f.hint:SetJustifyH("LEFT"); f.hint:SetPoint("TOPLEFT", 60, -32); f.hint:SetPoint("RIGHT", -10, 0)
+      local bw = (W - 32) / 3
+      for k, b in ipairs(f.btns) do b:SetSize(bw, 24); b:SetPoint("TOPLEFT", 10 + (k - 1) * (bw + 6), -58) end
+      f.state:SetJustifyH("CENTER"); f.state:SetPoint("TOPLEFT", 10, -64); f.state:SetPoint("RIGHT", -10, 0)
+      f.who:SetJustifyH("LEFT"); f.who:SetPoint("TOPLEFT", 10, -90)
+      h = 82 + wh + foot
     elseif look == "cards" then
-      f.icon:SetSize(52, 52); f.icon:SetPoint("TOP", 0, -10); f.secs:SetPoint("TOPRIGHT", -8, -10)
-      f.name:SetJustifyH("CENTER"); f.name:SetPoint("TOPLEFT", 6, -68); f.name:SetPoint("RIGHT", -6, 0)
-      f.hint:SetJustifyH("CENTER"); f.hint:SetPoint("TOPLEFT", 6, -86); f.hint:SetPoint("RIGHT", -6, 0)
-      local top = c.rwHint and 116 or 90
-      local bw = (W - 20) / 3
-      for k, b in ipairs(f.btns) do b:SetSize(bw, 22); b:SetPoint("TOPLEFT", 6 + (k - 1) * (bw + 4), -top) end
-      f.state:SetJustifyH("CENTER"); f.state:SetPoint("TOPLEFT", 6, -(top + 5)); f.state:SetPoint("RIGHT", -6, 0)
-      f.who:SetJustifyH("LEFT"); f.who:SetPoint("TOPLEFT", 8, -(top + 27)); f.who:SetPoint("RIGHT", -8, 0)
-      h = top + 32 + wh
+      f.icon:SetSize(52, 52); f.icon:SetPoint("TOP", 0, -12); f.secs:SetPoint("TOPRIGHT", -11, -12)
+      f.name:SetJustifyH("CENTER"); f.name:SetPoint("TOPLEFT", 10, -71); f.name:SetPoint("RIGHT", -10, 0)
+      f.hint:SetJustifyH("CENTER"); f.hint:SetPoint("TOPLEFT", 10, -89); f.hint:SetPoint("RIGHT", -10, 0)
+      local top = c.rwHint and 120 or 93
+      local bw = (W - 28) / 3
+      for k, b in ipairs(f.btns) do b:SetSize(bw, 24); b:SetPoint("TOPLEFT", 10 + (k - 1) * (bw + 4), -top) end
+      f.state:SetJustifyH("CENTER"); f.state:SetPoint("TOPLEFT", 10, -(top + 6)); f.state:SetPoint("RIGHT", -10, 0)
+      f.who:SetJustifyH("LEFT"); f.who:SetPoint("TOPLEFT", 10, -(top + 32))
+      h = top + 24 + wh + foot
     else
-      f.icon:SetSize(26, 26); f.icon:SetPoint("TOPLEFT", 4, -4); f.secs:SetPoint("TOPRIGHT", -6, -11)
-      local bw = (W - 72) / 3
-      for k, b in ipairs(f.btns) do b:SetSize(bw - 3, 22); b:SetPoint("TOPLEFT", 35 + (k - 1) * bw, -6) end
-      f.state:SetJustifyH("LEFT"); f.state:SetPoint("LEFT", 36, 1); f.state:SetPoint("RIGHT", -8, 0)
-      h = 38
+      f.icon:SetSize(28, 28); f.icon:SetPoint("TOPLEFT", 8, -8); f.secs:SetPoint("TOPRIGHT", -10, -16)
+      local bw = (W - 82) / 3
+      for k, b in ipairs(f.btns) do b:SetSize(bw - 4, 24); b:SetPoint("TOPLEFT", 42 + (k - 1) * bw, -10) end
+      f.state:SetJustifyH("LEFT"); f.state:SetPoint("TOPLEFT", 44, -16); f.state:SetPoint("RIGHT", -40, 0)
+      h = c.rwBar and 54 or 44
     end
-    f:SetSize(W, h); f:ClearAllPoints()
+    f:SetSize(W, h); f:ClearAllPoints(); high = max(high, h)
     if c.rwGrow == "up" then f:SetPoint("BOTTOMLEFT", rw, "BOTTOMLEFT", 0, at); at = at + h + 6
     elseif c.rwGrow == "side" then f:SetPoint("TOPLEFT", rw, "TOPLEFT", at, 0); at = at + W + 6
     else f:SetPoint("TOPLEFT", rw, "TOPLEFT", 0, -at); at = at + h + 6 end
     f:Show()
   end
   for i = n + 1, #rw.rows do rw.rows[i]:Hide(); rw.rows[i].x = nil end
+  -- (all of them together, for the layout)
+  if c.rwGrow == "side" then rw.w, rw.h = at - 6, high else rw.w, rw.h = W, at - 6 end
+  for _, x in ipairs(rolls) do if not x.ex then had[x.id] = true end end
+  hushFrames()
 end
 local function rollFrame()
   if rw then return end
@@ -454,24 +615,37 @@ local function rollFrame()
   place(rw, "rwPoint", 0, 200)
   local acc = 0
   rw:SetScript("OnUpdate", function(_, el) acc = acc + el; if acc > 0.05 then acc = 0; tick() end end)
+  -- (user 2026-12-26: "Escape closed loot roll, shouldn't.") Nothing but the end of the rolls closes it: if anything else does, it comes back
+  rw:HookScript("OnHide", function(self) if self.want and not self:IsShown() then C_Timer.After(0, function() if self.want and #rolls > 0 then L.drawRolls() end end) end end)
 end
 local function addRoll(id, time)
   if not S.db or not L.c().rw then return end
-  for _, x in ipairs(rolls) do if x.id == id and not x.ex then return end end
+  local at
+  for i, x in ipairs(rolls) do if x.id == id and not x.ex then if not x.kept then return end; at = i end end
   local ok, tex, name, count, q, _, need, greed, _, _, _, _, _, trans = pcall(GetLootRollItemInfo, id)
   if not ok or not clean(name) then return end
   local link = GetLootRollItemLink and clean(GetLootRollItemLink(id))
+  -- (kept from before a /reload, and now the game knows it too: the same roll goes on. Another item under that number: the new one)
+  if at then
+    if not link or link == rolls[at].link then return end
+    table.remove(rolls, at)
+  end
   local r = link and L.item(link, clean(count)) or nil
   time = tonumber(clean(time)) or C_Loot and C_Loot.GetLootRollDuration and tonumber(clean(C_Loot.GetLootRollDuration(id))) or 60000
   rollFrame()
   local x = { id = id, link = link, r = r, name = clean(name), icon = clean(tex), count = clean(count), quality = clean(q), need = clean(need) and true or false, greed = clean(greed) and true or false,
     trans = clean(trans) and true or false, max = time, left = time, who = {} }
+  local left = GetLootRollTimeLeft and tonumber(clean(GetLootRollTimeLeft(id))) or 0
+  x.ends = GetTime() + (left > 0 and min(left, time) or time) / 1000
   rolls[#rolls + 1] = x
   if L.c().rwPass and not x.need and r and K.cant(r) then answer(x, 0) end
   L.drawRolls()
 end
 S:On("START_LOOT_ROLL", function(_, id, time) addRoll(id, time) end)
-S:On("CANCEL_LOOT_ROLL", function(_, id) for _, x in ipairs(rolls) do if x.id == id and not x.ex and not x.done then x.done = GetTime() end end; L.drawRolls() end)
+-- The game says this as soon as YOU have rolled, not only when the roll is over: while the others still can, it stays (if you wanted it
+-- and the game tells who rolls what, see below), until somebody has won it or the time is up
+local function waits(x) return x.me and x.me[1] ~= 0 and x.drop and not x.won and x.ends > GetTime() or false end
+S:On("CANCEL_LOOT_ROLL", function(_, id) for _, x in ipairs(rolls) do if x.id == id and not x.ex and not x.done and not waits(x) then x.done = GetTime() end end; L.drawRolls() end)
 -- "it will bind to you": nothing is rolled until you say yes, so the buttons are back in case you don't
 S:On("CONFIRM_LOOT_ROLL", function(_, id) for _, x in ipairs(rolls) do if x.id == id and not x.ex then x.me = nil end end; L.drawRolls() end)
 S:On("CONFIRM_DISENCHANT_ROLL", function(_, id) for _, x in ipairs(rolls) do if x.id == id and not x.ex then x.me = nil end end; L.drawRolls() end)
@@ -483,17 +657,61 @@ function adopt()
   if not S.db or not L.c().rw or not GetActiveLootRollIDs then return end
   local ok, l = pcall(GetActiveLootRollIDs)
   for _, id in ipairs(ok and type(l) == "table" and l or {}) do addRoll(id) end
+  return ok and type(l) == "table" and #l or nil
 end
-S:On("PLAYER_ENTERING_WORLD", function() C_Timer.After(2, function() adopt() end) end)
+-- A /reload in the middle of a roll (user 2026-12-26: "it disappeared after reload when roll wa still going"). The game is asked for the
+-- rolls going on at once and again for a while; and what was on screen is written down before, so it's back even if the game doesn't say
+S:On("PLAYER_LOGOUT", function()
+  if not S.db then return end
+  local l = {}
+  for _, x in ipairs(rolls) do
+    local left = x.ends and x.ends - GetTime() or 0
+    if not x.ex and not x.done and left > 2 then
+      l[#l + 1] = { id = x.id, link = x.link, name = x.name, icon = x.icon, count = x.count, quality = x.quality, need = x.need, greed = x.greed, trans = x.trans, max = x.max, ends = time() + left, me = x.me, who = x.who, drop = x.drop, enc = x.enc, key = x.key }
+    end
+  end
+  K.G().rollsKept = l[1] and { who = K.charKey(), l = l } or nil
+end)
+S:On("PLAYER_ENTERING_WORLD", function(_, _, reload)
+  local first = true
+  local function look()
+    if not S.db then return end
+    local n = adopt()
+    if first then
+      first = nil
+      local g = K.G()
+      local was = g.rollsKept
+      g.rollsKept = nil
+      if clean(reload) and L.c().rw and type(was) == "table" and was.who == K.charKey() then
+        for _, x in ipairs(type(was.l) == "table" and was.l or {}) do
+          local left, there = (tonumber(x.ends) or 0) - time(), false
+          for _, y in ipairs(rolls) do if y.id == x.id then there = true; y.me, y.who = y.me or x.me, y.who[1] and y.who or x.who or {}; y.drop, y.enc, y.key = y.drop or x.drop, y.enc or x.enc, y.key or x.key end end
+          if not there and left > 1 and x.id and left * 1000 <= (tonumber(x.max) or 0) + 2000 then
+            x.kept, x.left, x.ends, x.who, x.r = true, left * 1000, GetTime() + left, x.who or {}, x.link and L.item(x.link, x.count) or nil
+            rollFrame(); rolls[#rolls + 1] = x
+          end
+        end
+        g.rollReload = { kept = #(was.l or {}), game = n or -1 }      -- (what the game knew, for finding out why one went missing)
+        -- (who rolled in the meantime)
+        for _, x in ipairs(rolls) do if x.enc then L.rollNews(x.enc, x.key) end end
+        L.drawRolls()
+      end
+    end
+  end
+  look()
+  for _, s in ipairs({ 0.5, 1, 2, 4, 7, 12 }) do C_Timer.After(s, look) end
+end)
 -- who rolled what (the game only keeps that for bosses)
 local STATE = { [0] = 1, [1] = 1, [2] = 4, [3] = 2, [5] = 0 }
-S:On("LOOT_HISTORY_UPDATE_DROP", function(_, enc, key)
-  if #rolls == 0 or not (C_LootHistory and C_LootHistory.GetSortedInfoForDrop) then return end
-  local ok, d = pcall(C_LootHistory.GetSortedInfoForDrop, enc, key)
-  if not ok or type(d) ~= "table" then return end
-  local link, tag, x = clean(d.itemHyperlink), tostring(enc) .. ":" .. tostring(key), nil
+local function news(enc, key, d)
+  local link = clean(d.itemHyperlink)
+  if type(link) ~= "string" then return end
+  local over = type(d.winner) == "table" and clean(d.winner.playerName) and true or clean(d.allPassed) and true or false
+  -- (two bodies' things can have the same number, so the item is part of the name)
+  local tag, x = tostring(enc) .. ":" .. tostring(key) .. ":" .. (link:match("item:(%d+)") or link), nil
   for _, o in ipairs(rolls) do if o.drop == tag then x = o end end
-  if not x then for _, o in ipairs(rolls) do if not o.drop and not o.ex and o.link == link then x = o; o.drop = tag break end end end
+  -- (one that is over while you can still choose is an older one of the same item)
+  if not x then for _, o in ipairs(rolls) do if not o.drop and not o.ex and o.link == link and (not over or o.me or o.done) then x = o; o.drop, o.enc, o.key = tag, enc, key break end end end
   if not x then return end
   x.who = {}
   for _, p in ipairs(type(d.rollInfos) == "table" and d.rollInfos or {}) do
@@ -506,14 +724,30 @@ S:On("LOOT_HISTORY_UPDATE_DROP", function(_, enc, key)
   if w and clean(w.playerName) then
     x.won = clean(w.isSelf) and "You won it" or S.Short(clean(w.playerName)) .. " won" .. (tonumber(clean(w.roll)) and " with " .. (TYPE_NAME[STATE[clean(w.state)] or -1] or "") .. " " .. clean(w.roll) or "")
     x.done = GetTime()
-  elseif clean(d.allPassed) then x.won, x.done = "Everybody passed", GetTime() end
+  elseif clean(d.allPassed) then x.won, x.done = "Everybody passed", GetTime()
+  elseif x.done and waits(x) then x.done = nil end       -- (you had rolled before this told us the others still can)
+end
+function L.rollNews(enc, key)
+  enc, key = clean(enc), clean(key)
+  if #rolls == 0 or not C_LootHistory or enc == nil or key == nil then return end
+  local all, l = C_LootHistory.GetSortedDropsForEncounter, {}
+  local ok, t
+  if all then ok, t = pcall(all, enc) end
+  if ok and type(t) == "table" then for _, d in ipairs(t) do if type(d) == "table" and (clean(d.lootListID) or clean(d.lootListKey)) == key then l[#l + 1] = d end end end
+  if not l[1] and C_LootHistory.GetSortedInfoForDrop then
+    ok, t = pcall(C_LootHistory.GetSortedInfoForDrop, enc, key)
+    if ok and type(t) == "table" then l[1] = t end
+  end
+  for _, d in ipairs(l) do news(enc, key, d) end
   L.drawRolls()
-end)
-function L.exampleRolls()
+end
+S:On("LOOT_HISTORY_UPDATE_DROP", function(_, enc, key) L.rollNews(enc, key) end)
+function L.rolling() for _, x in ipairs(rolls) do if not x.ex and not x.done then return true end end return false end
+function L.exampleRolls(still)
   rollFrame(); place(rw, "rwPoint", 0, 200)
   for i = #rolls, 1, -1 do if rolls[i].ex then table.remove(rolls, i) end end
   local l = example()
-  for i = 1, 2 do local e = l[i]; rolls[#rolls + 1] = { ex = true, id = -i, r = e.r, link = e.link, name = e.name, icon = e.icon, count = e.count, quality = i == 1 and 2 or 3, max = 20000, left = 20000, ends = GetTime() + 20, who = {} } end
+  for i = 1, 2 do local e = l[i]; rolls[#rolls + 1] = { ex = true, id = -i, r = e.r, link = e.link, name = e.name, icon = e.icon, count = e.count, quality = i == 1 and 2 or 3, max = 20000, left = 20000, ends = GetTime() + 20, still = still, who = still and i == 1 and { { "Tamsin", 1, 62 }, { "Orrik", 2, 88 }, { "Baresh", 2, 41 }, { "Moogo", 2, 7 } } or {} } end
   L.drawRolls()
 end
 
@@ -559,8 +793,18 @@ local function glowLook(hard)
   UI:Gradient(e[1], "VERTICAL", r, g, b, 0, r, g, b, 0.8); UI:Gradient(e[2], "VERTICAL", r, g, b, 0.8, r, g, b, 0)
   UI:Gradient(e[3], "HORIZONTAL", r, g, b, 0.8, r, g, b, 0); UI:Gradient(e[4], "HORIZONTAL", r, g, b, 0, r, g, b, 0.8)
 end
+local function putBadge()
+  local b = wf.badge
+  b.put = true
+  if L.c().wfPoint then place(b, "wfPoint") else b:SetScale(size("wfPoint")); b:ClearAllPoints(); b:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMRIGHT", -120, 160) end
+end
+local function putBanner()
+  local n = wf.banner
+  if L.c().wnPoint then place(n, "wnPoint") else n:SetScale(size("wnPoint")); n:ClearAllPoints(); n:SetPoint("TOP", UIParent, "TOP", 0, -150) end
+end
 -- free: how many (an example passes its own); loud: say it now
 local function warn(free, loud, ex)
+  if L.editing then return end
   local c = L.c()
   local on = (c.wf or ex) and free <= c.wfAt and (ex or not (c.wfCity and IsResting and clean(IsResting())))
   if not on and not wf then return end
@@ -571,7 +815,7 @@ local function warn(free, loud, ex)
   wf.badge:SetShown(on and c.wfBadge or false)
   if on then
     wf.badge.icon:SetVertexColor(r, g, b, 1); wf.badge.dot:SetVertexColor(r, g, b, 1); wf.badge.n:SetText(free)
-    if not wf.badge.put then wf.badge.put = true; if L.c().wfPoint then place(wf.badge, "wfPoint") else wf.badge:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMRIGHT", -120, 160) end end
+    if not wf.badge.put then putBadge() end
   end
   if not on then wf.glow:Hide(); if not ex then wf.banner:Hide() end return end
   if loud then
@@ -579,7 +823,7 @@ local function warn(free, loud, ex)
       local th, n = TH(), wf.banner
       n.bg:SetColorTexture(th.bg[1], th.bg[2], th.bg[3], 0.92); n.l1:SetColorTexture(r, g, b, 1); n.l2:SetColorTexture(r, g, b, 1)
       n.t:SetText(free == 0 and "Your bags are full" or free == 1 and "Only 1 free slot left" or "Only " .. free .. " free slots left")
-      n.left = 4; n:SetAlpha(1); n:Show()
+      putBanner(); n.left = 4; n:SetAlpha(1); n:Show()
     end
     if c.wfSound then sound(hard and (KIT.ALARM_CLOCK_WARNING_2 or 12867) or KIT.IG_QUEST_LOG_OPEN or 844) end
     if c.wfGlow then glowLook(hard); wf.glow.t = 0; wf.glow.left = 5; wf.glow:Show() end
@@ -622,6 +866,7 @@ local function buildBin()
   bin:SetScript("OnDragStop", function() bin:StopMovingOrSizing(); keep(bin, "lfPoint"); bin.at = nil; L.drawBin() end)
 end
 function L.drawBin()
+  if L.editing then return end
   local on = L.c().lf and L.due() and not combat()
   if not on then if bin then bin:Hide(); bin.sure = nil end return end
   if not bin then buildBin() end
@@ -632,7 +877,7 @@ function L.drawBin()
   local win = K.win()
   local at = L.c().lfPoint and "own" or win and win:IsShown() and "bags" or "screen"
   if bin.at ~= at then
-    bin.at = at; bin:ClearAllPoints()
+    bin.at = at; bin:SetScale(size("lfPoint")); bin:ClearAllPoints()
     if at == "own" then place(bin, "lfPoint") elseif at == "bags" then bin:SetPoint("BOTTOMRIGHT", win, "TOPRIGHT", 0, 6) else bin:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 230) end
   end
   bin:Show()
@@ -767,7 +1012,7 @@ function L.showHelper(ex)
   if not fb:IsShown() then
     want, pickAt, sureAt, waiting = nil, 1, nil, nil
     fb:Show(); fb:Raise()
-    fb:ClearAllPoints()
+    fb:SetScale(size("fbPoint")); fb:ClearAllPoints()
     local win = K.win()
     if c.fbLook == "bag" and not ex and not (win and win:IsShown()) and S:BiBIsOn() and not combat() then S:ShowBiB(); win = K.win() end
     L.drawHelper()
@@ -1030,3 +1275,44 @@ S:On("PLAYER_REGEN_ENABLED", function() if S.db then L.findBad(); L.drawBin(); L
 S:On("PLAYER_REGEN_DISABLED", function() if S.db then if bin then bin:Hide() end; L.drawHelper(); L.drawClean() end end)
 S:On("PLAYER_UPDATE_RESTING", function() if S.db and (L.c().wf or wf) then L.warnNow() end end)
 S:Listen("LOGIN", function() C_Timer.After(3, function() if S.db and L.c().wf then L.warnNow() end end) end)
+
+---------------------------------------------------------------------------
+-- The layout (LootLayout.lua): every window of the looting parts, with an example in it. show() puts it up, hide() takes it away
+-- and back to where it belongs, off() says when its part is switched off, top() how far its picture stands above its own corner
+---------------------------------------------------------------------------
+L.WINDOWS = {
+  { key = "lwPoint", part = "lw", name = "Loot window", note = "It opens at the mouse now. Move it and it opens where you put it.",
+    noted = function() return L.c().lwAt == "mouse" end, frame = function() return lw end,
+    show = function() showing = example(); if not lw then buildLoot() end; lw.title:SetText("An example"); lw:Show(); place(lw, "lwPoint", 0, 80); L.drawLoot() end,
+    hide = function() if lw and showing then showing = nil; lw:Hide() end end, moved = function() L.c().lwAt = "own" end, reset = function() L.c().lwAt = "mouse" end },
+  { key = "rwPoint", part = "rw", name = "Roll windows", frame = function() return rw end,
+    show = function() L.exampleRolls(true) end,
+    hide = function() for i = #rolls, 1, -1 do if rolls[i].ex then table.remove(rolls, i) end end; if rw then place(rw, "rwPoint", 0, 200); L.drawRolls() end end,
+    reset = function() if rw then place(rw, "rwPoint", 0, 200) end end,
+    size = function() return rw.w or 300, rw.h or 100 end, top = function() return L.c().rwGrow == "up" and (rw.h or 40) - 40 or 0 end },
+  { key = "wfPoint", part = "wf", name = "Bags almost full: badge", off = function() return not L.c().wfBadge end, frame = function() return wf and wf.badge end,
+    show = function() if not wf then buildWarn() end; putBadge(); wf.badge.icon:SetVertexColor(0.94, 0.7, 0.27, 1); wf.badge.dot:SetVertexColor(0.94, 0.7, 0.27, 1); wf.badge.n:SetText(5); wf.badge:Show() end,
+    hide = function() if wf then wf.badge:Hide(); putBadge() end end, reset = function() if wf then putBadge() end end },
+  { key = "wnPoint", part = "wf", name = "Bags almost full: banner", off = function() return not L.c().wfBanner end, frame = function() return wf and wf.banner end,
+    show = function()
+      if not wf then buildWarn() end
+      local n, th = wf.banner, TH()
+      putBanner(); n.bg:SetColorTexture(th.bg[1], th.bg[2], th.bg[3], 0.92); n.l1:SetColorTexture(0.94, 0.7, 0.27, 1); n.l2:SetColorTexture(0.94, 0.7, 0.27, 1)
+      n.t:SetText("Only 5 free slots left"); n.left = math.huge; n:SetAlpha(1); n:Show()
+    end,
+    hide = function() if wf then wf.banner.left = 0; wf.banner:Hide(); putBanner() end end },
+  { key = "fbPoint", part = "fb", name = "Full bag helper", note = "With the look it has now it opens at your bags or the mouse. This place is for the look \"Window\"; the size is for all three.",
+    noted = function() return L.c().fbLook ~= "window" end, frame = function() return fb end,
+    show = function() L.hideHelper(); L.showHelper(true); place(fb, "fbPoint", -260, 60) end, hide = function() L.hideHelper() end },
+  { key = "lfPoint", part = "lf", name = "\"Delete...\" button", off = function() return L.c().lfDo ~= "delete" end, note = "It sits by your bags now. Move it and it stays where you put it.",
+    noted = function() return not L.c().lfPoint end, frame = function() return bin end,
+    show = function() if not bin then buildBin() end; bin:SetText("Delete Chipped Claw x2  (+1)"); bin:SetWidth(210); bin:SetScale(size("lfPoint")); bin:ClearAllPoints(); if L.c().lfPoint then place(bin, "lfPoint") else bin:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 230) end; bin:Show() end,
+    hide = function() if bin then bin:Hide(); bin.at = nil end end, reset = function() if bin then bin.at = nil end end },
+  { key = "clPoint", part = "ds", name = "What could go", later = true, frame = function() return cl end,
+    show = function() L.showClean() end, hide = function() if cl then cl:Hide() end end },
+  { key = "cdPoint", part = "ip", name = "What is it for?", later = true, off = function() return not L.c().ipCard end, frame = function() return card end,
+    show = function() local e = example()[2]; if card then card:Hide() end; L.showCard(e.r) end, hide = function() if card then card:Hide() end end },
+}
+L.sizeKey = function(key) return key:sub(1, 2) .. "Size" end
+L.sizeOf = size
+L.boxes = { box = box, button = roundButton }

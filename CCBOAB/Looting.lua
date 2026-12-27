@@ -33,6 +33,8 @@ local DEF = {
   ip = false, ipquest = true, iplater = true, iprep = true, ipprof = true, ipalt = true, iporder = true, ipcls = true, ipgear = true,
   ipah = true, ipMin = 5, ipdis = false, ipkey = true, ipopen = true, ipevent = false, ipTip = true, ipMark = true, ipRow = true, ipCard = true,
   li = false, liRate = true, liFrom = true, liZone = true, liVend = true, liAh = true, liUse = true, liMob = true, liWhen = "shift",
+  -- how big the windows are (the layout: LootLayout.lua), and its grid
+  rwSize = 1, wfSize = 1, wnSize = 1, fbSize = 1, lfSize = 1, clSize = 1, cdSize = 1, edGrid = true, edSnap = false, edStep = 32,
 }
 L.DEF = DEF
 local ONLY = { lwLook = "list cards tiles", lwAt = "mouse own", lfDo = "leave delete", lfWhen = "always low", rwLook = "bars cards small", rwGrow = "down up side", fbLook = "window strip bag",

@@ -59,7 +59,8 @@ function L.page(p, kit)
 
   -- the tiles ----------------------------------------------------------------------------------------
   buttons({ { "Switch everything on", 160, function() for _, x in ipairs(L.PARTS) do L.c()[x[1]] = true end; L.apply(); if L.warnNow then L.warnNow() end; D.refresh() end, "All eight parts. Click a tile to change how one works, or switch one off." },
-    { "Everything off", 120, function() for _, x in ipairs(L.PARTS) do L.c()[x[1]] = false end; L.apply(); if L.warnNow then L.warnNow() end; D.refresh() end, "The game does what it always did." } })
+    { "Everything off", 120, function() for _, x in ipairs(L.PARTS) do L.c()[x[1]] = false end; L.apply(); if L.warnNow then L.warnNow() end; D.refresh() end, "The game does what it always did." },
+    { "Edit layout", 100, function() L.editLayout() end, "Move and resize every window of this tab, each with an example in it." } })
   local TW, TH1, GAP = floor((IW - 8) / 2), 92, 8
   local f = CreateFrame("Frame", nil, p.frame); f:SetSize(IW, 4 * (TH1 + GAP))
   local tiles = {}
@@ -105,6 +106,7 @@ function L.page(p, kit)
     local x; for _, q in ipairs(L.PARTS) do if q[1] == k then x = q end end
     local l = { { "All parts", 90, function() D.lootPart = nil; if D.scroll then D.scroll:SetVerticalScroll(0) end; D.refresh() end } }
     if ex then l[2] = { "Show me", 90, ex, "An example with the settings as they are now. Nothing happens to your items." } end
+    if k == "lw" or k == "lf" or k == "rw" or k == "wf" or k == "fb" or k == "ds" or k == "ip" then l[#l + 1] = { "Edit layout", 90, function() L.editLayout(k) end, "Move and resize the windows of the Looting tab." } end
     buttons(l)
     note(x[4], 32)
     tick(x[2], { function() return L.c()[k] and (k ~= "li" or L.hasDB()) end, function(v) L.set(k, v) end }, nil, w)
@@ -280,4 +282,8 @@ function L.page(p, kit)
   choice("Show it", { o("shift", "Holding Shift", 104), o("alt", "Holding Alt", 92), o("always", "Always", 66) }, "liWhen", db)
   note("Not in a fight: the game hides too much then.", 18, db)
   at = nil
+end
+-- the button "Edit layout" (LootLayout.lua: a new file, so it isn't there before the game was closed once)
+function L.editLayout(part)
+  if L.layoutStart then L.layoutStart(part) else L.say("Close the game completely and start it again: the layout is a new file.") end
 end
