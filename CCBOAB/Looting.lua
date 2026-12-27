@@ -32,11 +32,11 @@ local DEF = {
   ds = false, dsPrice = "higher", dsAsk = true, dsProf = true, dsClass = true, dsAlt = true,
   ip = false, ipquest = true, iplater = true, iprep = true, ipprof = true, ipalt = true, iporder = true, ipcls = true, ipgear = true,
   ipah = true, ipMin = 5, ipdis = false, ipkey = true, ipopen = true, ipevent = false, ipTip = true, ipMark = true, ipRow = true, ipCard = true,
-  li = false, liRate = true, liFrom = true, liZone = true, liVend = true, liAh = true, liUse = true, liMob = true, liWhen = "always",
+  li = false, liRate = true, liFrom = true, liZone = true, liVend = true, liAh = true, liUse = true, liMob = true, liWhen = "shift",
 }
 L.DEF = DEF
 local ONLY = { lwLook = "list cards tiles", lwAt = "mouse own", lfDo = "leave delete", lfWhen = "always low", rwLook = "bars cards small", rwGrow = "down up side", fbLook = "window strip bag",
-  dsPrice = "vendor auction higher", liWhen = "always alt" }
+  dsPrice = "vendor auction higher", liWhen = "shift alt always" }
 local filled
 function L.c()
   local b = K.cfg()
@@ -47,6 +47,8 @@ function L.c()
     for k, l in pairs(ONLY) do if not (" " .. l .. " "):find(" " .. c[k] .. " ", 1, true) then c[k] = DEF[k] end end
     for q, v in pairs(DEF.lfQ) do local x = c.lfQ[q]; if x ~= "take" and x ~= "use" and x ~= "leave" then c.lfQ[q] = v end end
     for i = #c.rules, 1, -1 do local r = c.rules[i]; if type(r) ~= "table" or not L.FIELD[r.by] or r.v == nil then table.remove(c.rules, i) end end
+    -- (user 2026-12-26: "only be visible in tooltip when holding shift": once for a set-up from before)
+    if not c.liShift then c.liShift, c.liWhen = true, "shift" end
     filled = c
   end
   return c
@@ -1206,32 +1208,75 @@ function L.drops(npc)
   mobCache[npc] = l
   return l
 end
-local function held(c) return c.liWhen ~= "alt" or IsAltKeyDown and IsAltKeyDown() end
+local function held(c)
+  if c.liWhen == "always" then return true end
+  local key = c.liWhen == "alt" and IsAltKeyDown or c.liWhen == "shift" and IsShiftKeyDown
+  return key and key() and true or false
+end
+-- the little ones that show what you wear: Shift brings those up as well, and there it would only be in the way
+local function comparing(tt)
+  for _, n in ipairs({ "GameTooltip", "ItemRefTooltip" }) do
+    local g = rawget(_G, n)
+    for _, s in ipairs(type(g) == "table" and type(g.shoppingTooltips) == "table" and g.shoppingTooltips or {}) do if s == tt then return true end end
+  end
+  return false
+end
+-- the loot information in a tooltip right now: { on = to be seen, { line number, left text, right text }, ... }
+local lines = setmetatable({}, { __mode = "k" })
+local function side2(tt, i, right)
+  local f = right and tt.GetRightLine or tt.GetLeftLine
+  if f then return f(tt, i) end
+  local n = tt.GetName and tt:GetName()
+  return n and rawget(_G, n .. (right and "TextRight" or "TextLeft") .. i) or nil
+end
+local function text(f) local t = f and f.GetText and clean(f:GetText()); return type(t) == "string" and t or "" end
+-- the lines from number `from` on are ours
+local function ours(tt, from)
+  local l = { on = true }
+  lines[tt] = l
+  for i = from, tt.NumLines and tonumber(clean(tt:NumLines())) or 0 do l[#l + 1] = { i, text(side2(tt, i)), text(side2(tt, i, true)) } end
+end
+-- blank them, or write them again. Only ours, and only if they're still the ones that were put there: the rest of the tooltip,
+-- the game's and other addons', isn't touched. (Never made again from here: that would leave marks on the game's own tooltip)
+local function write(tt, l, on)
+  for _, x in ipairs(l) do if text(side2(tt, x[1])) ~= (on and "" or x[2]) then lines[tt] = nil return false end end
+  for _, x in ipairs(l) do
+    side2(tt, x[1]):SetText(on and x[2] or "")
+    if x[3] ~= "" then side2(tt, x[1], true):SetText(on and x[3] or "") end
+  end
+  l.on = on
+  tt:Show()                                              -- (it measures itself again)
+  return true
+end
 local function heading(tt, t) local g = K.TH().gold; tt:AddLine(" "); tt:AddLine(t, g[1], g[2], g[3]) end
-local function onItem(tt, data)
+-- more: only the loot information, under what's there already (the key went down while the tooltip was up)
+local function onItem(tt, data, more)
+  if not more then lines[tt] = nil end
   if not S.db or combat() or type(data) ~= "table" or (tt.IsForbidden and tt:IsForbidden()) then return end
   local id = clean(data.id)
   if type(id) ~= "number" then return end
   local c = L.c()
-  local tip, li = c.ip and c.ipTip, L.on("li") and held(c)
-  if not tip and not li then return end
+  local tip, li = c.ip and c.ipTip, L.on("li") and held(c) and not (c.liWhen == "shift" and comparing(tt))
+  if not (tip and not more) and not li then return end
   local link = clean(data.hyperlink)
   local r = L.item(type(link) == "string" and link:find("item:") and link or id)
   if not r then return end
   if r.id ~= id then r = L.item(id) end                       -- (a recipe's tooltip can carry the link of what it makes)
-  local u = tip and L.uses(r) or {}
+  local u = tip and not more and L.uses(r) or {}
   if u[1] then
     heading(tt, "What it's for")
     for _, x in ipairs(u) do local col = L.TYPE[x[1]].col; tt:AddLine(x[2], col[1], col[2], col[3]) end
   end
   if li then
     local l = L.infoLines(r, tip)
+    local from = (tt.NumLines and tonumber(clean(tt:NumLines())) or 0) + 1
     if l[1] then heading(tt, "Loot Information"); for _, x in ipairs(l) do
       if x[3] then tt:AddDoubleLine(x[1], x[3], x[2][1], x[2][2], x[2][3], 0.8, 0.8, 0.8) else tt:AddLine(x[1], x[2][1], x[2][2], x[2][3]) end
-    end end
+    end; ours(tt, from) end
   end
 end
-local function onUnit(tt, data)
+local function onUnit(tt, data, more)
+  if not more then lines[tt] = nil end
   if not S.db or combat() or type(data) ~= "table" or (tt.IsForbidden and tt:IsForbidden()) then return end
   local c = L.c()
   if not (L.on("li") and c.liMob and held(c)) then return end
@@ -1242,6 +1287,7 @@ local function onUnit(tt, data)
   if UnitCanAttack then local ok, v = pcall(UnitCanAttack, "player", "mouseover"); if ok and clean(v) == false then return end end
   local l = L.drops(tonumber(npc))
   if not l[1] then return end
+  local from = (tt.NumLines and tonumber(clean(tt:NumLines())) or 0) + 1
   heading(tt, "Can drop")
   for i = 1, math.min(6, #l) do
     local x = l[i]
@@ -1249,10 +1295,32 @@ local function onUnit(tt, data)
     tt:AddDoubleLine(x[3], x[2] > 0 and pct(x[2]) or "?", a or 1, b or 1, d or 1, 0.8, 0.8, 0.8)
   end
   if #l > 6 then tt:AddLine("and " .. (#l - 6) .. " more", 0.6, 0.6, 0.6) end
+  ours(tt, from)
 end
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
-  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, onItem)
-  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, onUnit)
+  local T = Enum.TooltipDataType
+  TooltipDataProcessor.AddTooltipPostCall(T.Item, function(tt, data) onItem(tt, data) end)
+  TooltipDataProcessor.AddTooltipPostCall(T.Unit, function(tt, data) onUnit(tt, data) end)
+  -- the key goes down or up while you're pointing at something: the lines come under what's there, or go blank
+  S:On("MODIFIER_STATE_CHANGED", function()
+    if not S.db or combat() or not L.on("li") or L.c().liWhen == "always" then return end
+    local on = held(L.c())
+    for _, n in ipairs({ "GameTooltip", "ItemRefTooltip" }) do
+      local tt = rawget(_G, n)
+      if type(tt) == "table" and tt.GetPrimaryTooltipData and not (tt.IsForbidden and tt:IsForbidden()) and tt:IsShown() then
+        local ok, data = pcall(tt.GetPrimaryTooltipData, tt)
+        local kind = ok and type(data) == "table" and clean(data.type)
+        local add = kind == T.Item and onItem or kind == T.Unit and onUnit
+        local l = lines[tt]
+        if not add then lines[tt] = nil                  -- (something else by now)
+        elseif l and l.on ~= on then pcall(write, tt, l, on)
+        elseif on and not l then
+          pcall(add, tt, data, true)
+          if lines[tt] then tt:Show() end
+        end
+      end
+    end
+  end)
 end
 L.onItem, L.onUnit = onItem, onUnit
 

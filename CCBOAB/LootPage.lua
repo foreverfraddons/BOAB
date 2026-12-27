@@ -277,7 +277,7 @@ function L.page(p, kit)
   head("Show", db)
   tick("How often it drops", "liRate", nil, db); tick("Who drops it, sells it or gives it", "liFrom", "The three closest to you that drop it, and the closest that sells it. One close by that hardly ever drops it makes room for a better one near it.", db); tick("Where they are", "liZone", "The place, and how far it is from you in a straight line. For something inside a dungeon: how far its door is.", db)
   tick("On creatures: what they can drop", "liMob", nil, db); tick("What a vendor pays", "liVend", nil, db); tick("What it sells for at auction", "liAh", "From Auctionator, or your own newest scan.", db); tick("What it's used for", "liUse", nil, db)
-  choice("Show it", { o("always", "Always", 80), o("alt", "Holding Alt", 100) }, "liWhen", db)
+  choice("Show it", { o("shift", "Holding Shift", 104), o("alt", "Holding Alt", 92), o("always", "Always", 66) }, "liWhen", db)
   note("Not in a fight: the game hides too much then.", 18, db)
   at = nil
 end
