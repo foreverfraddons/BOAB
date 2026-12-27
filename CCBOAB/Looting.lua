@@ -48,7 +48,7 @@ function L.c()
     for k, v in pairs(DEF) do if type(c[k]) ~= type(v) then c[k] = K.copy(v) end end
     for k, l in pairs(ONLY) do if not (" " .. l .. " "):find(" " .. c[k] .. " ", 1, true) then c[k] = DEF[k] end end
     for q, v in pairs(DEF.lfQ) do local x = c.lfQ[q]; if x ~= "take" and x ~= "use" and x ~= "leave" then c.lfQ[q] = v end end
-    for i = #c.rules, 1, -1 do local r = c.rules[i]; if type(r) ~= "table" or not L.FIELD[r.by] or r.v == nil then table.remove(c.rules, i) end end
+    for i = #c.rules, 1, -1 do local r = c.rules[i]; if type(r) ~= "table" or not L.FIELD[r.by] or r.v == nil or r.only ~= nil and (r.by ~= "kind" or type(r.only) ~= "table" or not next(r.only) or not L.GEAR[r.v]) then table.remove(c.rules, i) end end
     -- (user 2026-12-26: "only be visible in tooltip when holding shift": once for a set-up from before)
     if not c.liShift then c.liShift, c.liWhen = true, "shift" end
     filled = c
@@ -417,9 +417,49 @@ function L.why(r) local u = L.uses(r)[1]; if u then return u[2], L.TYPE[u[1]].co
 ---------------------------------------------------------------------------
 -- The loot filter: wanted or not
 ---------------------------------------------------------------------------
--- your own rules: { by, v, keep = true / false }: the first one that fits decides
+-- The types of weapons (class 2) and armour (class 4), in groups (user 2026-12-27: "Should allow choosing of 2h weapons and which armor
+-- type, cloth leather mail plate"). The number is the game's own subclass; "cloak" stands apart, because the game calls every cloak
+-- cloth, whoever wears it.
+L.GEAR = {
+  [2] = { { "Two-handed", { { 8, "Swords" }, { 1, "Axes" }, { 5, "Maces" }, { 6, "Polearms" }, { 10, "Staves" } } },
+    { "One-handed", { { 7, "Swords" }, { 0, "Axes" }, { 4, "Maces" }, { 15, "Daggers" }, { 13, "Fist weapons" } } },
+    { "Ranged", { { 2, "Bows" }, { 18, "Crossbows" }, { 3, "Guns" }, { 16, "Thrown" }, { 19, "Wands" } } },
+    { "Other", { { 20, "Fishing poles" }, { 14, "Miscellaneous" } } } },
+  [4] = { { "Armour type", { { 1, "Cloth" }, { 2, "Leather" }, { 3, "Mail" }, { 4, "Plate" } } },
+    { "The rest", { { "cloak", "Cloaks" }, { 6, "Shields" }, { 0, "Jewellery, trinkets, off-hands" }, { "relic", "Librams, idols, totems" }, { "other", "Shirts, tabards, anything else" } } } },
+}
+local RELIC = { [7] = true, [8] = true, [9] = true, [10] = true, [11] = true }
+-- (class 4, subclass 0 holds everything without a material: the jewellery, but shirts, tabards and dresses too)
+local JEWEL = { INVTYPE_NECK = true, INVTYPE_FINGER = true, INVTYPE_TRINKET = true, INVTYPE_HOLDABLE = true }
+local KNOWN = {}
+for v, l in pairs(L.GEAR) do KNOWN[v] = {}; for _, g in ipairs(l) do for _, x in ipairs(g[2]) do KNOWN[v][x[1]] = true end end end
+-- the one tick an item belongs to (what has none of its own: "Miscellaneous" / "Shirts, tabards, anything else"). nil: not known, no tick
+function L.gearType(r)
+  local sub, at = r.subID, r.equipLoc
+  if not sub then return nil end
+  if r.classID ~= 4 then return KNOWN[2][sub] and sub or 14 end
+  if at == nil then return nil end
+  if at == "INVTYPE_CLOAK" then return "cloak" end
+  if at == "INVTYPE_BODY" or at == "INVTYPE_TABARD" then return "other" end
+  if RELIC[sub] then return "relic" end
+  if sub == 0 then return JEWEL[at] and 0 or "other" end
+  return KNOWN[4][sub] and sub or "other"
+end
+-- "Two-handed, Daggers": a whole group by its name
+function L.gearText(v, only)
+  local t = {}
+  for _, g in ipairs(L.GEAR[v]) do
+    local n = {}
+    for _, x in ipairs(g[2]) do if only[x[1]] then n[#n + 1] = x[2] end end
+    if #n == #g[2] and v == 2 and g[1] ~= "Other" then t[#t + 1] = g[1]
+    else for _, x in ipairs(n) do t[#t + 1] = (v == 2 and #n > 0 and (x == "Swords" or x == "Axes" or x == "Maces")) and (g[1] .. " " .. x:lower()) or x end end
+  end
+  return table.concat(t, ", ")
+end
+-- your own rules: { by, v, keep = true / false }: the first one that fits decides. only = { [type] = true }: just these types of
+-- weapons or armour (nil: all of them)
 L.FIELD = {
-  kind = { "Kind is", function(r, v) return r.classID == v end },
+  kind = { "Kind is", function(r, v, x) return r.classID == v and (not x.only or x.only[L.gearType(r) or ""] == true) end },
   under = { "Worth less than", function(r, v) local w = L.worth(r, "higher"); return w > 0 and w < v * 100 end },      -- (no price: not known)
   over = { "Worth more than", function(r, v) return L.worth(r, "higher") > v * 100 end },
   name = { "Name has", function(r, v) return r.name ~= nil and r.name:lower():find(tostring(v):lower(), 1, true) ~= nil end },
@@ -442,7 +482,7 @@ function L.wanted(r)
   if q > 3 or r.classID == 1 or r.classID == 11 or r.classID == 13 then return true, "" end
   for _, x in ipairs(c.rules) do
     if not x.off and L.FIELD[x.by] then
-      local ok, hit = pcall(L.FIELD[x.by][2], r, x.v)
+      local ok, hit = pcall(L.FIELD[x.by][2], r, x.v, x)
       if ok and hit then return x.keep == true, "Your rule: " .. L.ruleText(x) end
     end
   end
@@ -457,6 +497,7 @@ L.QNAME = { [0] = "Grey", [1] = "White", [2] = "Green", [3] = "Blue", [4] = "Pur
 function L.ruleText(x)
   local f = L.FIELD[x.by]
   local v = x.v
+  if x.by == "kind" and x.only and L.GEAR[v] then return K.typeName(v) .. ": " .. L.gearText(v, x.only) end
   if x.by == "kind" then v = K.typeName(v) elseif x.by == "colour" then v = L.QNAME[v] or v
   elseif x.by == "under" or x.by == "over" then v = S.BiBMoney(v * 100) elseif x.by == "cant" then v = "" end
   return f[1] .. (v ~= "" and " " .. tostring(v) or "")

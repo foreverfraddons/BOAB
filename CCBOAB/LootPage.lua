@@ -146,6 +146,14 @@ function L.page(p, kit)
       b.bg = b:CreateTexture(nil, "BACKGROUND"); b.bg:SetAllPoints(); b.bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.03 or 0.06)
       b.use = UI:Check(b, "", false, function(v) L.c().rules[i].off = not v or nil; L.apply(); D.refresh() end); b.use:SetPoint("LEFT", 5, 0)
       b.t = UI:Text(b, ""); b.t:SetPoint("LEFT", 30, 0); b.t:SetPoint("RIGHT", -160, 0); b.t:SetWordWrap(false)
+      -- weapons and armour: which types
+      b.types = CreateFrame("Button", nil, b); b.types:SetSize(20, 20); b.types:SetPoint("RIGHT", -162, 0)
+      local ic = UI:Icon(b.types, "edit", 14); ic:SetPoint("CENTER"); UI:Skin(ic, function(self, th) self:SetVertexColor(th.gold[1], th.gold[2], th.gold[3]) end)
+      b.types:SetScript("OnClick", function() L.gearWindow(L.c().rules[i].v, L.c().rules[i]) end)
+      UI:Tip(b.types, "Which types?", "Two-handed, daggers, cloth, plate... this rule is about.")
+      -- (a long one is cut off: all of it on hover)
+      UI:Tip(b, "This rule", function() local x = L.c().rules[i]; return x and L.ruleText(x) or "" end)
+      b:EnableMouse(true); if b.SetMouseClickEnabled then b:SetMouseClickEnabled(false) end
       b.how = UI:Button(b, "", 74, 18, function() L.c().rules[i].keep = not L.c().rules[i].keep; L.apply(); D.refresh() end, "Click to turn it round."); b.how:SetPoint("RIGHT", -84, 0)
       local function move(d) return function() local t = L.c().rules; if t[i + d] then t[i], t[i + d] = t[i + d], t[i]; L.apply(); D.refresh() end end end
       b.up = UI:Button(b, "^", 24, 18, move(-1)); b.up:SetPoint("RIGHT", -56, 0); b.down = UI:Button(b, "v", 24, 18, move(1)); b.down:SetPoint("RIGHT", -30, 0)
@@ -158,18 +166,97 @@ function L.page(p, kit)
       local t = L.c().rules; n = #t
       for i, x in ipairs(t) do
         local b = rows[i] or line(i)
-        b.t:SetText(L.ruleText(x)); b.t:SetAlpha(x.off and 0.5 or 1); b.use:SetChecked(not x.off); b.how:SetText(x.keep and "I want it" or "I don't")
+        b.t:SetText(L.ruleText(x)); b.t:SetAlpha(x.off and 0.5 or 1); b.use:SetChecked(not x.off)
+        local gear = x.by == "kind" and L.GEAR[x.v] ~= nil
+        b.types:SetShown(gear); b.t:SetPoint("RIGHT", gear and -184 or -160, 0); b.how:SetText(x.keep and "I want it" or "I don't")
         b.up:SetEnabled(i > 1); b.down:SetEnabled(i < n); b:Show()
       end
       for i = n + 1, #rows do rows[i]:Hide() end
       r:SetHeight(math.max(1, n * 24))
     end); mark()
-    p.rows[#p.rows].name, p.rows[#p.rows].words = "My own loot rules", "rule filter kind worth name item level colour"
+    p.rows[#p.rows].name, p.rows[#p.rows].words = "My own loot rules", "rule filter kind worth name item level colour weapon armour two-handed 2h one-handed 1h cloth leather mail plate shield type"
   end
   local function newRule(by, v)
     C_Timer.After(0, function() UI:Menu(nil, { { text = L.ruleText({ by = by, v = v }), title = true },
       { text = "I want it", func = function() table.insert(L.c().rules, { by = by, v = v, keep = true }); L.apply(); D.refresh() end },
       { text = "I don't want it", func = function() table.insert(L.c().rules, { by = by, v = v, keep = false }); L.apply(); D.refresh() end } }) end)
+  end
+  -- which types of weapons (2) or armour (4). rule: the one to change, nil = a new one. Nothing counts before a button below is pressed
+  local gw
+  p.frame:HookScript("OnHide", function() if gw then gw:Hide() end end)
+  function L.gearWindow(v, rule)
+    local pick, set = {}, L.c()
+    if rule then
+      for _, g in ipairs(L.GEAR[v]) do for _, x in ipairs(g[2]) do if not rule.only or rule.only[x[1]] then pick[x[1]] = true end end end
+    end
+    if not gw then
+      gw = UI:Window("CC_BOABGearTypes", "", 330, 400)
+      gw.checks, gw.heads = {}, {}
+      gw.note = UI:Text(gw, "", "small"); gw.note:SetPoint("TOPLEFT", 16, -38); gw.note:SetWidth(298)
+      gw.yes = UI:Button(gw, "I want these", 144, 24, function() gw.done(true) end); gw.yes:SetPoint("BOTTOMLEFT", 16, 14)
+      gw.no = UI:Button(gw, "I don't want these", 144, 24, function() gw.done(false) end); gw.no:SetPoint("BOTTOMRIGHT", -16, 14)
+    end
+    local used, heads = 0, 0
+    local function fresh()
+      for i = 1, used do local c = gw.checks[i]; c:SetChecked(pick[c.key] and true or false) end
+      gw.yes:SetEnabled(next(pick) ~= nil); gw.no:SetEnabled(next(pick) ~= nil)
+    end
+    for _, c in ipairs(gw.checks) do c:Hide() end
+    for _, h in ipairs(gw.heads) do h:Hide() end
+    gw.title:SetText(v == 2 and "Which weapons?" or "Which armour?")
+    gw.note:SetText("|cff888888Tick the types this rule is about, then say if you want them.|r")
+    local y = -70
+    for _, g in ipairs(L.GEAR[v]) do
+      heads = heads + 1
+      local h = gw.heads[heads]
+      if not h then
+        h = CreateFrame("Frame", nil, gw); h:SetSize(298, 20)
+        h.t = UI:Text(h, ""); h.t:SetPoint("LEFT")
+        UI:Skin(h.t, function(self, th) self:SetTextColor(th.gold[1], th.gold[2], th.gold[3]) end)
+        h.all = UI:Button(h, "All", 44, 18, function() h.flip() end, "All of these, or none."); h.all:SetPoint("RIGHT")
+        gw.heads[heads] = h
+      end
+      h.t:SetText(g[1]); h:ClearAllPoints(); h:SetPoint("TOPLEFT", 16, y); h:Show()
+      h.flip = function()
+        local all = true
+        for _, x in ipairs(g[2]) do if not pick[x[1]] then all = false end end
+        for _, x in ipairs(g[2]) do pick[x[1]] = not all or nil end
+        fresh()
+      end
+      y = y - 24
+      local wide = v == 4 and g[1] == "The rest"
+      for i, x in ipairs(g[2]) do
+        used = used + 1
+        local c = gw.checks[used]
+        if not c then c = UI:Check(gw, "", false)
+          c:HookScript("OnClick", function(self) self.set(self:GetChecked() and true or false) end)
+          c:Hide()                                       -- (its clickable width follows the label when it shows)
+          gw.checks[used] = c
+        end
+        local col = wide and 0 or (i - 1) % 2
+        c.key = x[1]; c.set = function(on) pick[c.key] = on or nil; fresh() end
+        c.label:SetText(x[2]); c:ClearAllPoints(); c:SetPoint("TOPLEFT", 20 + col * 148, y); c:Show()
+        if wide or col == 1 or i == #g[2] then y = y - 24 end
+      end
+      y = y - 6
+    end
+    gw:SetHeight(-y + 48)
+    gw.done = function(keep)
+      if not next(pick) then return end
+      local rules, only = L.c().rules, {}
+      local all = true
+      for _, g in ipairs(L.GEAR[v]) do for _, x in ipairs(g[2]) do if pick[x[1]] then only[x[1]] = true else all = false end end end
+      if all then only = nil end
+      local at
+      for i, r in ipairs(rules) do if r == rule then at = i end end
+      -- (the rule was taken away meanwhile, or these are another character's settings now)
+      if rule and not at or L.c() ~= set then gw:Hide(); L.say("That rule isn't there any more, so nothing was changed.") return end
+      if at then rule.only, rule.keep = only, keep
+      elseif #rules >= 20 then L.say("That's 20 rules already. Take one away first.") return
+      else rules[#rules + 1] = { by = "kind", v = v, keep = keep, only = only } end
+      gw:Hide(); L.apply(); D.refresh()
+    end
+    fresh(); gw:Show(); gw:Raise()
   end
   local function askNumber(by, q) C_Timer.After(0, function() UI:Prompt(q, "", function(v) v = tonumber(v); if v and v > 0 then newRule(by, floor(v)) end end) end) end
   function L.ruleMenu()
@@ -177,7 +264,7 @@ function L.page(p, kit)
     UI:Menu(nil, { { text = "A new rule: when...", title = true },
       { text = "its kind is...", func = function() C_Timer.After(0, function()
         local l = { { text = "Kind", title = true } }
-        for _, t in ipairs(S.BiBTypes) do if type(t.id) == "number" then l[#l + 1] = { text = t.name, func = function() newRule("kind", t.id) end } end end
+        for _, t in ipairs(S.BiBTypes) do if type(t.id) == "number" then l[#l + 1] = { text = t.name .. (L.GEAR[t.id] and "..." or ""), func = function() if L.GEAR[t.id] then C_Timer.After(0, function() L.gearWindow(t.id) end) else newRule("kind", t.id) end end } end end
         UI:Menu(nil, l) end) end },
       { text = "its colour is...", func = function() C_Timer.After(0, function()
         local l = { { text = "Colour", title = true } }
