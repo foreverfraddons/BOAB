@@ -15,7 +15,7 @@ A bag addon for **World of Warcraft: Forever**. All your bags in one window - so
 - **Bank from anywhere:** every visit to a banker is remembered, so you can look through your bank wherever you are. At the banker its own bank window replaces the game's, with **boxes and tabs** you make for sets, materials or collectables, drag-to-file, and tracked item counts along the bottom.
 - **Every character:** your other characters' bags and banks (as they were the last time you played them) and their gold - hover your gold for the total on your ruleset (Normal, PvP, Roleplay, RP-PvP, Hardcore are told apart automatically).
 - **Guild bank** from anywhere, with its gold and log.
-- **Per character:** boxes, tracked items, bank sorting and tracked currencies.
+- **Per character:** every setting, plus sections, active bar, bank boxes, tracked items and currencies. One switch makes them the same on all your characters, and a button copies another character's settings.
 - Key list, tracked currencies, coloured gold / silver / copper, renamable windows.
 
 ## Using it

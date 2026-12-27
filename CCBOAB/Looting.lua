@@ -20,7 +20,7 @@ local clean, combat = K.clean, K.combat
 local GII = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 
 ---------------------------------------------------------------------------
--- Settings: cfg().loot, for all your characters like the look and the sorting
+-- Settings: cfg().loot, each character its own (rev 59)
 ---------------------------------------------------------------------------
 local DEF = {
   lw = false, lwLook = "list", lwAt = "mouse", lwWhy = true, lwPrice = true, lwAll = true, lwShut = true, lwSize = 1,

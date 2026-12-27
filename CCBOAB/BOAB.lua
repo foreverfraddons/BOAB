@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 58) end
+if S.ModuleRev then S:ModuleRev("BiB", 59) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -69,11 +69,98 @@ local DEF = {
 }
 own.BiBDEF = DEF                       -- for Host.lua's merge (rev 29): a default doesn't beat a choice
 local function copy(v) if type(v) ~= "table" then return v end local c = {} for k, x in pairs(v) do c[k] = copy(x) end return c end
+-- Every character has its own settings (rev 59, user 2026-12-27: "Bag settings should be per character."). cfg() stays the one
+-- table everything reads and writes: G().bib, the set-up of the character you're on. Logging out puts it away under the character's
+-- name in G().bibSets, logging in (the first cfg() of a session) takes that character's out again. A character without one starts with
+-- what is there: the settings of the one played last. "Same set-up on all my characters" uses the set "*" for everybody.
+-- SHARED stays in bib for all: what is kept by character anyway, the guild banks' set-up, what B.O.A.B. has learned, and counters.
+do
+  local SHARED = {}
+  for k in ("activeBar bagSections charBank place gridAt bagSectionNext bankBoxNext gbankView gbankBoxes gbankTrack seen seenInit buffLasts "
+    .. "shareAll shareFrom charBankMoved currMoved currencies bankView bankBoxes bankTrack"):gmatch("%S+") do SHARED[k] = true end
+  local P = {}
+  own.Sets = P
+  -- (nil as long as the game doesn't know who you are)
+  function P.me()
+    if S.BiBCharKey then return S.BiBCharKey() end
+    local n, r = clean(UnitName and UnitName("player")), clean(GetRealmName and GetRealmName())
+    if type(n) ~= "string" or n == "" or n == UNKNOWNOBJECT or type(r) ~= "string" then return nil end
+    return n .. "-" .. r
+  end
+  -- the settings in it, without what is shared (your names for guild banks are, those for your bags and bank aren't)
+  function P.of(b)
+    local o = {}
+    for k, v in pairs(b) do
+      if k == "titles" and type(v) == "table" then o.titles = { bags = v.bags, bank = v.bank } elseif not SHARED[k] then o[k] = copy(v) end
+    end
+    return o
+  end
+  function P.put(b, set)
+    local guild = type(b.titles) == "table" and b.titles.guild or nil
+    local kot = type(b.loot) == "table" and b.loot.kotWas or nil
+    for k in pairs(b) do if not SHARED[k] then b[k] = nil end end
+    for k, v in pairs(P.of(set)) do b[k] = v end
+    b.titles = type(b.titles) == "table" and b.titles or {}
+    b.titles.guild = guild
+    if kot and type(b.loot) ~= "table" then b.loot = {} end
+    if type(b.loot) == "table" then b.loot.kotWas = kot end    -- (whether B.O.A.B. holds a switch of Keep or Toss down: true now, whoever's settings these are)
+    for k, v in pairs(DEF) do if b[k] == nil then b[k] = copy(v) end end      -- (a set from before a setting was there)
+  end
+  -- every character B.O.A.B. has seen without a set of its own gets this one
+  function P.give(b, set)
+    local g, all = G(), P.all()
+    for _, t in ipairs({ type(g.bibBank) == "table" and g.bibBank.chars or 0, b.bagSections or 0, b.charBank or 0, b.activeBar or 0, b.place or 0, b.gridAt or 0, g.lootAuto or 0 }) do
+      for k in pairs(type(t) == "table" and t or {}) do
+        if type(k) == "string" and k ~= "*" and k ~= "?" and k ~= "account" and not k:find("^guild:") and type(all[k]) ~= "table" then all[k] = P.of(set) end
+      end
+    end
+  end
+  function P.all() local g = G(); g.bibSets = type(g.bibSets) == "table" and g.bibSets or {}; return g.bibSets end
+  function P.load(b)
+    local me = P.me()
+    if not me then return end
+    P.live = b
+    local g = G()
+    if type(g.bibSets) ~= "table" then
+      -- the first time: every character known so far starts with the settings they had together
+      local all = P.all()
+      if next(b) ~= nil then
+        P.give(b, b)
+        if b.shareAll then all["*"] = P.of(b) end
+      end
+    end
+    local set = P.all()[b.shareAll and "*" or me]
+    if type(set) == "table" then P.put(b, set) end
+  end
+  function P.save()
+    local b, me = G().bib, P.me()
+    if type(b) == "table" and P.live == b and me then P.all()[b.shareAll and "*" or me] = P.of(b) end
+  end
+  S:On("PLAYER_LOGOUT", function() if S.db and own.store and own.store() then P.save() end end)
+  function P.reload() if C_UI and C_UI.Reload then C_UI.Reload() elseif ReloadUI then ReloadUI() end end
+  -- the characters whose settings you can take over: their keys, by name
+  function P.others()
+    local l, me = {}, P.me()
+    for k, v in pairs(P.all()) do if k ~= "*" and k ~= me and type(v) == "table" then l[#l + 1] = k end end
+    table.sort(l)
+    return l
+  end
+  function P.take(key)
+    local b, set = G().bib, P.all()[key]
+    if type(b) ~= "table" or type(set) ~= "table" then return end
+    -- (whether this character uses B.O.A.B. at all stays, and what belongs to its own sections)
+    local keep = copy({ on = b.on, order = b.order, emptyWith = b.emptyWith, keepSecs = b.keepSecs })
+    P.put(b, set)
+    for _, k in ipairs({ "on", "order", "emptyWith", "keepSecs" }) do b[k] = keep[k] end
+    P.reload()
+  end
+end
 local filled, filledAt                 -- (asked for a thousand times in one drawing: the defaults are looked through once a frame)
 local function cfg()
   local g = G()
   g.bib = type(g.bib) == "table" and g.bib or {}
   local b = g.bib
+  if own.Sets.live ~= b and own.store and own.store() == g then own.Sets.load(b) end
   local now = GetTime()
   if filled ~= b or filledAt ~= now then
     for k, v in pairs(DEF) do if b[k] == nil then b[k] = copy(v) end end
@@ -316,9 +403,9 @@ CAT_RANK.empty = 99; CAT_NAME.empty = "Free slots"
 local CS = {}
 S.BiBSec = CS
 local NO_SECS, secOk = {}, setmetatable({}, { __mode = "k" })
--- one set-up for all your characters (rev 35, Options > Behaviour): sections, active bar, bank boxes and
--- sorting, tracked items and currencies are then kept under "*" instead of the character's name. Every
--- character's own set-up stays saved. (Not the warband bank's and the guild banks': never per character.)
+-- one set-up for all your characters (rev 35): sections, active bar, bank boxes and sorting, tracked items
+-- and currencies are then kept under "*" instead of the character's name, and since rev 59 every setting is
+-- too (own.Sets). Every character's own set-up stays saved. (Not the warband bank's and the guild banks': never per character.)
 function S.BiBShareKey(key)
   if key and key ~= "account" and cfg().shareAll and not key:find("^guild:") then return "*" end
   return key
@@ -342,11 +429,27 @@ function S.BiBSetShare(on)
       t["*"] = nil
     end
   end
+  -- the settings the same way. True when this character's own ones came back: they need a /reload to show everywhere
+  local P, back = own.Sets, false
+  local all = P.all()
+  if on then all[me] = P.of(c)
+  else
+    -- (characters first played while it was shared keep the shared one, not whatever is played next)
+    local had = type(all[me]) == "table"
+    P.give(c, c)
+    if c.shareFrom and c.shareFrom ~= me then
+      all[c.shareFrom] = P.of(c)
+      if had then P.put(c, all[me]); back = true end
+    end
+    all["*"] = nil
+  end
   c.shareAll, c.shareFrom = on, on and me or nil
+  if back then return true end                             -- (nothing is drawn with half of it: the reload does that)
   wipe(secOk)
   S.BiBOrderChanged()
   if S.BiBHearth then S.BiBHearth.floatDraw(); if S.BiBHearth.drawSetup then S.BiBHearth.drawSetup() end end
   if S.BiBUpdateCurrencies then S.BiBUpdateCurrencies() end
+  return back
 end
 function CS.list()
   local key = S.BiBShareKey(CS.view or (S.BiBCharKey and S.BiBCharKey()))
@@ -805,7 +908,7 @@ do
     c.keepSecs = type(c.keepSecs) == "table" and c.keepSecs or {}
     if (c.keepSecs[id] and true or false) == (on and true or false) then return end
     c.keepSecs[id] = on and true or nil
-    if type(c.gridAt) == "table" then c.gridAt = nil end          -- (other sections: the grid starts from your bags' order again)
+    if c.shareAll then c.gridAt = nil elseif type(c.gridAt) == "table" then c.gridAt[S.BiBCharKey and S.BiBCharKey() or ""] = nil end          -- (other sections: the grid starts from your bags' order again)
   end
   -- An item that joins or leaves a picked section takes its slot out of the grid or puts it back. The others don't move
   -- up for that: a free slot from the end takes the empty square, and one that comes back goes at the end.
@@ -4354,17 +4457,37 @@ do
     end, "B.O.A.B. opens instead of the game's bags - B, Shift-B, the bag buttons, vendors, mail, the bank.")
     tick(p, "Sell junk by itself at vendors", val("autoJunk"), put("autoJunk"))
     tick(p, "Same set-up on all my characters", val("shareAll"), function(v)
-      if not v then S.BiBSetShare(false) return end
-      UI:Confirm("Use this character's set-up on all your characters?\n\nYour sections, active bar, bank boxes and bank sorting, tracked items and currencies become the same everywhere. What your other characters have now stays saved and comes back when you turn this off.",
-        function() S.BiBSetShare(true); D.refresh() end, "Share it")
-    end, "Your sections, active bar, bank boxes and bank sorting, tracked items and currencies are the same on every character. Off: each character has its own. (Look and sorting are always shared.)")
+      if v then
+        UI:Confirm("Use this character's set-up on all your characters?\n\nEvery setting becomes the same everywhere, and so do your sections, active bar, bank boxes, tracked items and currencies. What your other characters have now stays saved and comes back when you turn this off.",
+          function() S.BiBSetShare(true); D.refresh() end, "Share it")
+        return
+      end
+      local c, P = cfg(), own.Sets
+      if c.shareFrom and c.shareFrom ~= P.me() and type(P.all()[P.me() or ""]) == "table" then
+        UI:Confirm("Give every character its own set-up again?\n\n" .. S.Short(P.me()) .. " gets back what it had before. The interface reloads for that.", function() if S.BiBSetShare(false) then P.reload() else D.refresh() end end, "Yes, reload")
+      else S.BiBSetShare(false); D.refresh() end
+    end, "Off: each character has its own settings, sections, active bar, bank boxes, tracked items and currencies. On: they are the same on every character. (Guild banks are always shared.)")
+    buttons(p, { { "Copy settings from...", 160, function(self)
+      local l = { { text = "Take over the settings of", title = true } }
+      local n = { [S.Short(own.Sets.me() or "?")] = 1 }
+      for _, k in ipairs(own.Sets.others()) do n[S.Short(k)] = (n[S.Short(k)] or 0) + 1 end
+      for _, k in ipairs(own.Sets.others()) do
+        local name = n[S.Short(k)] > 1 and k or S.Short(k)         -- (the same name on two realms)
+        l[#l + 1] = { text = name, func = function()
+          UI:Confirm("Give " .. S.Short(own.Sets.me() or "?") .. " the settings of " .. name .. "?\n\nThis character's settings are replaced. Its sections, active bar, bank boxes, tracked items and currencies stay. The interface reloads for that.", function() own.Sets.take(k) end, "Copy, reload")
+        end }
+      end
+      if #l == 1 then l[2] = { text = "|cff888888No other character yet: log in on it once.|r", title = true } end
+      UI:Menu(self, l)
+    end, "Look, sorting, looting and everything else in these settings, as that character has them." } }, function() return not cfg().shareAll end)
     head(p, "Opens by itself at")
     for _, x in ipairs({ { "openVendor", "Vendors" }, { "openMail", "The mailbox" }, { "openBank", "The bank" }, { "openAH", "The auction house" }, { "openTrade", "Trading with a player" } }) do tick(p, x[2], val(x[1]), put(x[1])) end
     buttons(p, { { "Reset look and sorting...", 180, function()
-      UI:Confirm("Put every B.O.A.B. look and sorting option back to how it started?", function()
+      UI:Confirm(cfg().shareAll and "Put every B.O.A.B. look and sorting option back to how it started, on all your characters?" or "Put this character's B.O.A.B. look and sorting options back to how they started?", function()
         local c = cfg()
         for k, v in pairs(DEF) do if k ~= "on" and k ~= "bankMemory" and k ~= "bankWindow" and k ~= "overfill" and not k:find("^open") then c[k] = copy(v) end end
-        c.ownStyle, c.ownLook, c.place, c.gridAt = nil, nil, nil, nil
+        c.ownStyle, c.ownLook = nil, nil
+        for _, k in ipairs({ "place", "gridAt" }) do if c.shareAll then c[k] = nil elseif type(c[k]) == "table" then c[k][S.BiBCharKey() or ""] = nil end end
         rebuildTypeRank(); S.BiBRestyle(); HS.floatDraw(); D.refresh()
       end, "Reset")
     end } })
@@ -9347,7 +9470,7 @@ do
   CS.itemWindowDraw = function() draw() end
 
   -- the items the Sort button leaves where they are (user 2026-12-26: "sort button white list so you can add items to be
-  -- never moved"): cfg().sortKeep = { [id] = name }, for all your characters like the rest of the sorting
+  -- never moved"): cfg().sortKeep = { [id] = name }
   function CS.keepWindow()
     CS.itemWindow({ title = function() return "Sort never moves these" end,
       note = function() return "|cff888888Drag items here from your bags. When you press Sort they stay on their square and the rest is sorted around them (with Sorting off).|r" end,
