@@ -136,6 +136,12 @@ function L.page(p, kit)
   note("Quest items, keys, bags and purple items are always wanted (only your Never list can turn the last three away).", 32)
   tick("Always want what has a use", "lfPurpose", "Also in a colour you said no to.")
   slide("And what's worth over", 0, 100, 1, "lfMin", function(v) v = floor(v + 0.5); return v == 0 and "off" or v .. " s" end)
+  slide("Or a full stack over", 0, 500, 5, "lfStack", function(v)
+    v = floor(v / 5 + 0.5) * 5
+    return v == 0 and "off" or v < 100 and v .. " s" or floor(v / 100) .. "g" .. (v % 100 > 0 and " " .. v % 100 .. "s" or "")
+  end)
+  p.rows[#p.rows].words = "stack stackable worth value price gold silver"
+  note("The first counts what you found, say 2 Linen Cloth. This one counts a full stack of it, and only for things that stack. Vendor or auction price, whichever is higher.", 46)
   head("My own rules")
   note("The first one that fits decides, before the colours above.", 18)
   do                                                      -- the rules
@@ -272,6 +278,8 @@ function L.page(p, kit)
         UI:Menu(nil, l) end) end },
       { text = "it's worth less than...", func = function() askNumber("under", "Worth less than how many silver?") end },
       { text = "it's worth more than...", func = function() askNumber("over", "Worth more than how many silver?") end },
+      { text = "a full stack is worth less than...", func = function() askNumber("sunder", "A full stack worth less than how many silver?") end },
+      { text = "a full stack is worth more than...", func = function() askNumber("sover", "A full stack worth more than how many silver?") end },
       { text = "it's gear under item level...", func = function() askNumber("ilvl", "Weapons and armour under which item level?") end },
       { text = "its name has...", func = function() C_Timer.After(0, function() UI:Prompt("Which words in the name?", "", function(v) v = v:gsub("|", ""):sub(1, 40); if v ~= "" then newRule("name", v) end end) end) end },
       { text = "I can't use it", func = function() newRule("cant", true) end } })

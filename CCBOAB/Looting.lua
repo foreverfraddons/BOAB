@@ -24,7 +24,7 @@ local GII = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 ---------------------------------------------------------------------------
 local DEF = {
   lw = false, lwLook = "list", lwAt = "mouse", lwWhy = true, lwPrice = true, lwAll = true, lwShut = true, lwSize = 1,
-  lf = false, lfDo = "leave", lfQ = { [0] = "leave", [1] = "take", [2] = "take", [3] = "take" }, lfMin = 0, lfPurpose = true, lfSkin = true,
+  lf = false, lfDo = "leave", lfQ = { [0] = "leave", [1] = "take", [2] = "take", [3] = "take" }, lfMin = 0, lfStack = 0, lfPurpose = true, lfSkin = true,
   lfTell = true, lfWhen = "always", lfOwn = true, lfAsk = true, rules = {}, keep = {}, never = {},
   rw = false, rwLook = "bars", rwGrow = "down", rwWide = 300, rwBar = true, rwWho = true, rwHint = true, rwEdge = true, rwPass = false,
   wf = false, wfAt = 5, wfBadge = true, wfBanner = true, wfGlow = true, wfSound = true, wfLast = true, wfCity = true,
@@ -172,6 +172,13 @@ function L.worth(r, mode)
   local a = (L.auction(r) or 0) * n
   if mode == "auction" then return a > 0 and a or v end
   return math.max(v, a)
+end
+-- what a full stack of it is worth, vendor or auction, whichever is higher (user 2026-12-27: "so stackable items can be valued
+-- properly"). 0 = it doesn't stack; nil = not known yet
+function L.stackWorth(r)
+  local most = tonumber(r.maxStack)
+  if not most or r.price == nil then return nil end
+  return most > 1 and L.worth(setmetatable({ count = most }, { __index = r }), "higher") or 0
 end
 function L.money(v) return v and v > 0 and S.BiBMoney(v) or "|cff999999no price|r" end
 
@@ -462,6 +469,13 @@ L.FIELD = {
   kind = { "Kind is", function(r, v, x) return r.classID == v and (not x.only or x.only[L.gearType(r) or ""] == true) end },
   under = { "Worth less than", function(r, v) local w = L.worth(r, "higher"); return w > 0 and w < v * 100 end },      -- (no price: not known)
   over = { "Worth more than", function(r, v) return L.worth(r, "higher") > v * 100 end },
+  -- (only what stacks, and only with a price)
+  sunder = { "Full stack worth less than", function(r, v) local w = L.stackWorth(r) or 0; return w > 0 and w < v * 100 end },
+  sover = { "Full stack worth more than", function(r, v, x)
+    local w = L.stackWorth(r)
+    if w == nil then return x.keep == true end              -- (not known yet: one you want stays wanted)
+    return w > v * 100
+  end },
   name = { "Name has", function(r, v) return r.name ~= nil and r.name:lower():find(tostring(v):lower(), 1, true) ~= nil end },
   ilvl = { "Gear under item level", function(r, v) return (r.classID == 2 or r.classID == 4) and (r.ilvl or 999) < v end },
   colour = { "Colour is", function(r, v) return r.quality == v end },
@@ -491,6 +505,10 @@ function L.wanted(r)
   if uses[1] and (how == "use" or c.lfPurpose) then return true, uses[1][2] end
   if (how == "use" or c.lfPurpose and q > 0) and not L.db() then return true, "Can't look it up without ForeverDB" end
   if c.lfMin > 0 and (r.price == nil or L.worth(r, "higher") >= c.lfMin * 100) then return true, "Worth enough" end
+  if c.lfStack > 0 then
+    local w = L.stackWorth(r)
+    if w == nil or w >= c.lfStack * 100 then return true, "A full stack is worth enough" end
+  end
   return false, how == "use" and "No use found" or "You don't want this colour"
 end
 L.QNAME = { [0] = "Grey", [1] = "White", [2] = "Green", [3] = "Blue", [4] = "Purple" }
@@ -499,7 +517,7 @@ function L.ruleText(x)
   local v = x.v
   if x.by == "kind" and x.only and L.GEAR[v] then return K.typeName(v) .. ": " .. L.gearText(v, x.only) end
   if x.by == "kind" then v = K.typeName(v) elseif x.by == "colour" then v = L.QNAME[v] or v
-  elseif x.by == "under" or x.by == "over" then v = S.BiBMoney(v * 100) elseif x.by == "cant" then v = "" end
+  elseif x.by == "under" or x.by == "over" or x.by == "sunder" or x.by == "sover" then v = S.BiBMoney(v * 100) elseif x.by == "cant" then v = "" end
   return f[1] .. (v ~= "" and " " .. tostring(v) or "")
 end
 
