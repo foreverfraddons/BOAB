@@ -175,15 +175,16 @@ function L.money(v) return v and v > 0 and S.BiBMoney(v) or "|cff999999no price|
 -- What it's for
 ---------------------------------------------------------------------------
 L.TYPES = {
-  { "quest", "Quests I have", "!", { 1, 0.82, 0.29 } }, { "later", "Quests I can still get", "?", { 0.85, 0.71, 0.35 } },
-  { "rep", "Reputation", "R", { 0.5, 0.72, 0.88 } }, { "prof", "My professions", "P", { 0.56, 0.81, 0.48 } },
-  { "alt", "My other characters' professions", "A", { 0.44, 0.79, 0.69 } }, { "order", "Orders in AltOrders", "O", { 0.88, 0.66, 0.5 } },
-  { "cls", "My class", "C", { 0.78, 0.61, 0.94 } }, { "gear", "Better gear", "+", { 0.43, 0.86, 0.43 } },
-  { "ah", "Worth a lot at auction", "$", { 0.94, 0.84, 0.54 } }, { "dis", "Disenchanting", "D", { 0.72, 0.63, 1 } },
-  { "key", "Keys", "K", { 1, 0.69, 0.35 } }, { "open", "Things to open", "B", { 0.62, 0.85, 0.91 } }, { "event", "Holidays and events", "E", { 1, 0.6, 0.75 } },
+  { "quest", "Quests I have", "", { 1, 0.82, 0.29 } }, { "later", "Quests I can still get", "", { 0.85, 0.71, 0.35 } },
+  { "rep", "Reputation", "", { 0.5, 0.72, 0.88 } }, { "prof", "My professions", "", { 0.56, 0.81, 0.48 } },
+  { "alt", "My other characters' professions", "", { 0.44, 0.79, 0.69 } }, { "order", "Orders in AltOrders", "", { 0.88, 0.66, 0.5 } },
+  { "cls", "My class", "", { 0.78, 0.61, 0.94 } }, { "gear", "Better gear", "", { 0.43, 0.86, 0.43 } },
+  { "ah", "Worth a lot at auction", "", { 0.94, 0.84, 0.54 } }, { "dis", "Disenchanting", "", { 0.72, 0.63, 1 } },
+  { "key", "Keys", "", { 1, 0.69, 0.35 } }, { "open", "Things to open", "", { 0.62, 0.85, 0.91 } }, { "event", "Holidays and events", "", { 1, 0.6, 0.75 } },
 }
 L.TYPE = {}
-for i, t in ipairs(L.TYPES) do L.TYPE[t[1]] = { id = t[1], name = t[2], mark = t[3], col = t[4], n = i } end
+-- (the picture: a dot with a little sign in it, 32 x 32 because it's shown at 14 to 18. A big one squeezed down gets ragged edges)
+for i, t in ipairs(L.TYPES) do t[3] = own.MEDIA .. "UI\\use_" .. t[1]; L.TYPE[t[1]] = { id = t[1], name = t[2], pic = t[3], col = t[4], n = i } end
 local PROF = { [129] = "First Aid", [164] = "Blacksmithing", [165] = "Leatherworking", [171] = "Alchemy", [182] = "Herbalism", [185] = "Cooking",
   [186] = "Mining", [197] = "Tailoring", [202] = "Engineering", [333] = "Enchanting", [356] = "Fishing", [393] = "Skinning" }
 local TEACH = { [1] = 165, [2] = 197, [3] = 202, [4] = 164, [5] = 185, [6] = 171, [7] = 129, [8] = 333, [9] = 356 }      -- a recipe's kind -> its profession

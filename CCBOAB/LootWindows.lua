@@ -59,12 +59,11 @@ local function icon(parent, size)
   end
   return t
 end
--- a little round mark with a letter (what an item is for)
+-- a little round mark with a sign in it (what an item is for)
 local function mark(parent, size)
   local m = CreateFrame("Frame", nil, parent); m:SetSize(size, size)
-  m.t = m:CreateTexture(nil, "OVERLAY", nil, 1); m.t:SetAllPoints(); m.t:SetTexture(DISC)
-  m.n = m:CreateFontString(nil, "OVERLAY"); m.n:SetFont("Fonts\\FRIZQT__.TTF", max(8, floor(size * 0.72)), ""); m.n:SetPoint("CENTER", 0, 0); m.n:SetTextColor(0.05, 0.05, 0.05)
-  function m:Set(t) t = L.TYPE[t]; self.t:SetVertexColor(t.col[1], t.col[2], t.col[3], 1); self.n:SetText(t.mark); self:Show() end
+  m.t = m:CreateTexture(nil, "OVERLAY", nil, 1); m.t:SetAllPoints()
+  function m:Set(t) t = L.TYPE[t]; self.t:SetTexture(t.pic); self.t:SetVertexColor(t.col[1], t.col[2], t.col[3], 1); self:Show() end
   return m
 end
 local function hex(q) local r, g, b = K.qColor(q or 1); return string.format("|cff%02x%02x%02x", (r or 1) * 255, (g or 1) * 255, (b or 1) * 255) end
@@ -900,16 +899,15 @@ function L.mark(b, r)
       n = n + 1
       local m = b.bibUses[n]
       if not m then
-        m = { t = b:CreateTexture(nil, "OVERLAY", nil, 5), n = b:CreateFontString(nil, "OVERLAY") }
-        m.t:SetTexture(DISC); m.t:SetSize(12, 12); m.t:SetPoint("BOTTOMLEFT", 1 + (n - 1) * 10, 1)
-        m.n:SetFont("Fonts\\FRIZQT__.TTF", 9, ""); m.n:SetPoint("CENTER", m.t, "CENTER", 0, 0); m.n:SetTextColor(0.05, 0.05, 0.05)
+        m = b:CreateTexture(nil, "OVERLAY", nil, 5)
+        m:SetSize(14, 14); m:SetPoint("BOTTOMLEFT", 1 + (n - 1) * 10, 1)
         b.bibUses[n] = m
       end
       local t = L.TYPE[u[1]]
-      m.t:SetVertexColor(t.col[1], t.col[2], t.col[3], 1); m.n:SetText(t.mark); m.t:Show(); m.n:Show()
+      m:SetTexture(t.pic); m:SetVertexColor(t.col[1], t.col[2], t.col[3], 1); m:Show()
     end
   end
-  for i = n + 1, b.bibUses and #b.bibUses or 0 do b.bibUses[i].t:Hide(); b.bibUses[i].n:Hide() end
+  for i = n + 1, b.bibUses and #b.bibUses or 0 do b.bibUses[i]:Hide() end
   L.numberOn(b, r)
 end
 function L.numberOn(b, r)

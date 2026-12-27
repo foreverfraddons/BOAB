@@ -11,7 +11,7 @@
 local _, own = ...
 local S = own.S          -- Command Center's S when it is installed, B.O.A.B.'s own otherwise (Host.lua)
 if not S then return end  -- Host stepped aside (a Command Center that still has BiB.lua built in)
-if S.ModuleRev then S:ModuleRev("BiB", 55) end
+if S.ModuleRev then S:ModuleRev("BiB", 56) end
 local UI = own.UI or S.UI                 -- B.O.A.B.'s own copy of the UI kit, inside Command Center too (rev 31)
 
 local CC = C_Container
@@ -4419,7 +4419,7 @@ do
     D.idx = out
     return out
   end
-  local function plain(t) return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+  local function plain(t) return (tostring(t or ""):gsub("|T.-|t%s*", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
   -- the best first: the name starts with it, a word of the name does, it's in the name, in the heading or tab, in the explanation
   function D.find(q)
     local words, out = {}, {}

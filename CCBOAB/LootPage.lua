@@ -263,7 +263,7 @@ function L.page(p, kit)
   head("Check for")
   for _, t in ipairs(L.TYPES) do
     local r, g, b = t[4][1] * 255, t[4][2] * 255, t[4][3] * 255
-    kit.tick(p, string.format("|cff%02x%02x%02x%s|r  %s", r, g, b, t[3], t[2]), t[1] == "quest" and function() return true end or val("ip" .. t[1]), t[1] == "quest" and function() end or put("ip" .. t[1]),
+    kit.tick(p, string.format("|T%s:16:16:0:0:32:32:0:32:0:32:%d:%d:%d|t  %s", t[3], r, g, b, t[2]), t[1] == "quest" and function() return true end or val("ip" .. t[1]), t[1] == "quest" and function() end or put("ip" .. t[1]),
       t[1] == "quest" and "Always on: nothing a quest wants may get lost." or nil, when(), t[1] == "quest" and function() return true end or nil); mark()
     if t[1] == "ah" then slide("A lot is", 1, 50, 1, "ipMin", function(v) return floor(v + 0.5) .. " gold" end, val("ipah")) end
   end
