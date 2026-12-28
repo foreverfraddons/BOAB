@@ -187,7 +187,7 @@ end
 ---------------------------------------------------------------------------
 local function build()
   panel = CreateFrame("Frame", "CC_BOABLayout", UIParent)
-  panel:SetSize(420, 300); panel:SetPoint("BOTTOMLEFT", 20, 40); panel:SetFrameStrata("FULLSCREEN_DIALOG"); panel:SetMovable(true); panel:EnableMouse(true); panel:SetClampedToScreen(true)
+  panel:SetSize(420, 328); panel:SetPoint("BOTTOMLEFT", 20, 40); panel:SetFrameStrata("FULLSCREEN_DIALOG"); panel:SetMovable(true); panel:EnableMouse(true); panel:SetClampedToScreen(true)
   panel:RegisterForDrag("LeftButton")
   panel:SetScript("OnDragStart", function(self) self:StartMoving() end); panel:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
   local bg, line = L.boxes.box(panel, "fill", "BACKGROUND", -8, 8), L.boxes.box(panel, 2, "BORDER", 7, 8)

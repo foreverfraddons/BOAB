@@ -403,6 +403,7 @@ end
 ---------------------------------------------------------------------------
 -- Roll windows
 ---------------------------------------------------------------------------
+local NOBODY = "Everybody passed"
 local rw, rolls = nil, {}                              -- rolls: { id, link, r, name, icon, count, quality, need, greed, trans, left, max, me, who, won, gone, ex }
 local TYPE_NAME = { [0] = "Pass", [1] = "Need", [2] = "Greed", [3] = "Disenchant", [4] = "Transmog" }
 local BTN = { { 1, "Need", { 0.56, 0.81, 0.48 } }, { 2, "Greed", { 0.94, 0.84, 0.54 } }, { 0, "Pass", { 0.85, 0.65, 0.6 } } }
@@ -441,6 +442,69 @@ local function answer(x, how)
   if RollOnLoot then RollOnLoot(x.id, how) end
   L.drawRolls()
 end
+-- names in the colour of their class; the winner's has a border round it (user 2026-12-28)
+local PLAIN, WON = { 0.79, 0.72, 0.67 }, { 1, 0.82, 0.48 }
+local function classCol(class)
+  local c = type(class) == "string" and ((rawget(_G, "CUSTOM_CLASS_COLORS") or {})[class] or (RAID_CLASS_COLORS or {})[class])
+  if type(c) == "table" and c.r then return c.r, c.g, c.b, true end
+  return PLAIN[1], PLAIN[2], PLAIN[3], false
+end
+local function classHex(class) local r, g, b = own.Ink(classCol(class)); return string.format("|cff%02x%02x%02x", r * 255 + 0.5, g * 255 + 0.5, b * 255 + 0.5) end
+local function ring(parent)
+  local m = CreateFrame("Frame", nil, parent)
+  m.fill, m.edge = box(m, "fill", "BACKGROUND", 2, 5), box(m, 1, "BORDER", 7, 5)
+  function m:Paint() local r, g, b = own.Ink(WON[1], WON[2], WON[3]); self.fill:SetVertexColor(r, g, b, 0.14); self.edge:SetVertexColor(r, g, b, 1) end
+  m:Hide()
+  return m
+end
+-- who rolled: every name a piece of its own, put one after the other, on as many lines as it takes
+local function whoList(f)
+  local w = CreateFrame("Frame", nil, f); w.fs, w.text = {}, ""
+  w.ring = ring(w)
+  function w:GetText() return self.text end
+  -- lines: { { "Greed", { name, class, won }, ... }, ... }. How high it is
+  function w:Put(lines, width)
+    local n, y, all = 0, 0, {}
+    self.ring:Hide()
+    local function piece(text, r, g, b, x, gap)
+      n = n + 1
+      local t = self.fs[n]
+      if not t then t = UI:Text(self, "", "small"); t:SetWordWrap(false); self.fs[n] = t end
+      t:SetText(text); t:SetTextColor(r, g, b)
+      local long = tonumber(clean(t:GetStringWidth())) or #text * 6
+      if x > 0 and x + gap + long > width then x, y, gap = 0, y + 15, 0 end
+      t:ClearAllPoints(); t:SetPoint("TOPLEFT", x + gap, -y); t:Show()
+      return x + gap + long, t
+    end
+    for i, l in ipairs(lines) do
+      if i > 1 then y = y + 15 end
+      local r, g, b = own.Ink(1, 0.82, 0.48)
+      local x, t = piece(l[1], r, g, b, 0, 0)
+      local gap, words = 8, {}
+      for k = 2, #l do
+        local p, more = l[k], k < #l
+        r, g, b = own.Ink(classCol(p[2]))
+        if p[3] then
+          x, t = piece(p[1], r, g, b, x, max(gap, 7))
+          self.ring:ClearAllPoints(); self.ring:SetPoint("TOPLEFT", t, "TOPLEFT", -4, 2); self.ring:SetPoint("BOTTOMRIGHT", t, "BOTTOMRIGHT", 4, -2)
+          self.ring:Paint(); self.ring:Show()
+          gap = 9
+        else
+          x = piece(p[1] .. (more and "," or ""), r, g, b, x, gap)
+          gap = 4
+        end
+        words[#words + 1] = p[1]
+      end
+      all[#all + 1] = l[1] .. "  " .. table.concat(words, ", ")
+    end
+    for i = n + 1, #self.fs do self.fs[i]:Hide() end
+    self.text = table.concat(all, "\n")
+    local h = n > 0 and y + 15 or 1
+    self:SetSize(width, h)
+    return h
+  end
+  return w
+end
 local function newRoll(i)
   local f = CreateFrame("Frame", nil, rw)
   -- as a window of Questicus: a soft shadow, a rounded body, a border two thick and a black hairline round it
@@ -456,7 +520,7 @@ local function newRoll(i)
   f:SetScript("OnEnter", function(self)
     if not (self.x and self.x.who[1]) then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine(self.x.name or "", K.qColor(self.x.quality))
-    for _, w in ipairs(self.x.who) do GameTooltip:AddDoubleLine(w[1], (TYPE_NAME[w[2]] or "") .. (w[3] and w[3] > 0 and " " .. w[3] or ""), 1, 1, 1, 0.8, 0.8, 0.8) end
+    for _, w in ipairs(self.x.who) do local r, g, b = classCol(w[4]); GameTooltip:AddDoubleLine(w[1] .. (w[5] and "  |cffffd27a(won)|r" or ""), (TYPE_NAME[w[2]] or "") .. (w[3] and w[3] > 0 and " " .. w[3] or ""), r, g, b, 0.8, 0.8, 0.8) end
     GameTooltip:Show()
   end)
   f:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -486,8 +550,8 @@ local function newRoll(i)
     GameTooltip:Show()
   end)
   ic:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  f.name, f.hint, f.state, f.who, f.secs = UI:Text(f, ""), UI:Text(f, "", "small"), UI:Text(f, "", "small"), UI:Text(f, "", "small"), UI:Text(f, "", "small", "RIGHT")
-  f.who:SetWordWrap(true); if f.who.SetSpacing then f.who:SetSpacing(2) end
+  f.name, f.hint, f.state, f.who, f.secs = UI:Text(f, ""), UI:Text(f, "", "small"), UI:Text(f, "", "small"), whoList(f), UI:Text(f, "", "small", "RIGHT")
+  f.state:SetWordWrap(false); f.ring = ring(f)
   f.btns = {}
   for k, t in ipairs(BTN) do
     local b = roundButton(f, function() if f.x then answer(f.x, t[1] == 2 and f.x.trans and 4 or t[1]) end end)
@@ -514,8 +578,10 @@ local function tick()
     if x.ex then
       if x.still then x.left = x.max * 0.7
       elseif not x.done and (now >= x.ends or x.me and #x.who >= 2) then
-        x.done, x.won = now, x.me and x.me[1] ~= 0 and "You won it" or "Tamsin won with Need 62"; redraw = true
-      elseif #x.who < 2 and now > x.ends - x.max / 1000 + 2 * (#x.who + 1) then x.who[#x.who + 1] = #x.who == 0 and { "Tamsin", 1, 62 } or { "Orrik", 2, 88 }; redraw = true end
+        x.done, redraw = now, true
+        if x.me and x.me[1] ~= 0 then x.won = "You won it"
+        else x.won, x.wonBy = "Tamsin won with Need 62", { "Tamsin", "PRIEST" }; for _, w in ipairs(x.who) do w[5] = w[1] == "Tamsin" end end
+      elseif #x.who < 2 and now > x.ends - x.max / 1000 + 2 * (#x.who + 1) then x.who[#x.who + 1] = #x.who == 0 and { "Tamsin", 1, 62, "PRIEST" } or { "Orrik", 2, 88, "WARRIOR" }; redraw = true end
     end
     if x.done and now - x.done > 6 then table.remove(rolls, i); redraw = true end
   end
@@ -528,6 +594,53 @@ local function tick()
       f.secs:SetText(not x.done and c.rwBar and math.ceil((x.left or 0) / 1000) .. "s" or "")
     end
   end
+  L.drawRollWarn()
+end
+-- The last ten seconds of a roll you haven't chosen anything in (user 2026-12-28): words across the screen until you do, or it's over
+local rn
+local function putRollWarn()
+  if L.c().rnPoint then place(rn, "rnPoint") else rn:SetScale(size("rnPoint")); rn:ClearAllPoints(); rn:SetPoint("TOP", UIParent, "TOP", 0, -66) end          -- (above the banner of the full bags)
+end
+local function rollWarn(secs, names)
+  if not rn then
+    rn = CreateFrame("Frame", "CC_BOABRollWarn", UIParent)
+    rn:SetSize(560, 76); rn:SetFrameStrata("HIGH"); rn:Hide()
+    if rn.SetDontSavePosition then rn:SetDontSavePosition(true) end
+    rn.bg, rn.edge = box(rn, "fill", "BACKGROUND", -8, 8), box(rn, 2, "BORDER", 7, 8)
+    rn.t, rn.names = UI:Text(rn, "", "large", "CENTER"), UI:Text(rn, "", nil, "CENTER")
+    rn.t:SetPoint("TOPLEFT", 12, -11); rn.t:SetPoint("RIGHT", -12, 0); rn.t:SetWordWrap(false)
+    rn.names:SetPoint("BOTTOMLEFT", 12, 11); rn.names:SetPoint("RIGHT", -12, 0); rn.names:SetWordWrap(false)
+    local at = 0
+    rn:SetScript("OnUpdate", function(self, el) at = at + el; local a = 0.6 + 0.4 * math.abs(math.cos(at * 3)); for _, t in pairs(self.edge.p) do t:SetAlpha(a) end end)
+    putRollWarn()
+  end
+  -- (half as big again as the usual ones, in the font you have)
+  for t, o in pairs({ [rn.t] = UI.fLarge, [rn.names] = UI.fNormal }) do
+    local ok, file, high, how = pcall(o.GetFont, o)
+    if ok and file and high and (t.file ~= file or t.high ~= high) and t:SetFont(file, high * 1.5, how or "") ~= false then t.file, t.high = file, high end
+  end
+  local th = TH()
+  rn.bg:SetVertexColor(th.bg[1], th.bg[2], th.bg[3], 0.94); if not rn:IsShown() then rn.edge:SetVertexColor(1, 0.35, 0.22, 1) end
+  rn.t:SetTextColor(own.Ink(1, 0.5, 0.36)); rn.names:SetTextColor(th.text[1], th.text[2], th.text[3])
+  rn.t:SetText(secs == 1 and "1 second left to roll!" or secs .. " seconds left to roll!"); rn.names:SetText(names)
+  rn:Show()
+end
+function L.drawRollWarn()
+  if L.editing then return end                           -- (the layout has an example of it up)
+  local due, soon = {}, nil
+  if S.db and L.c().rw and L.c().rwWarn then
+    for _, x in ipairs(rolls) do
+      local ms = x.left or 0
+      -- (nothing to warn about when Pass is all you could choose)
+      if not x.me and not x.done and not x.still and ms > 0 and ms <= 10000 and (x.need ~= false or x.greed ~= false or x.trans) then
+        due[#due + 1] = x; soon = min(soon or ms, ms)
+      end
+    end
+  end
+  if not soon then if rn then rn:Hide() end return end
+  local l = {}
+  for i = 1, min(#due, 2) do l[i] = hex(due[i].quality) .. (due[i].name or "?") .. "|r" end
+  rollWarn(math.ceil(soon / 1000), table.concat(l, ", ") .. (#due > 2 and " and " .. #due - 2 .. " more" or ""))
 end
 function L.drawRolls()
   if not rw then return end
@@ -535,6 +648,7 @@ function L.drawRolls()
   local look, n = c.rwLook, #rolls
   rw.want = n > 0
   rw:SetShown(n > 0)
+  L.drawRollWarn()
   if n == 0 then return end
   local th = TH()
   local W = max(180, min(460, tonumber(c.rwWide) or 300))
@@ -559,17 +673,36 @@ function L.drawRolls()
     f.hint:SetShown(c.rwHint and look ~= "small"); f.name:SetShown(look ~= "small")
     local ask = not x.me and not x.done
     local st = x.won or x.me and (x.me[1] == 0 and "You passed" or "You: " .. (TYPE_NAME[x.me[1]] or "?") .. (x.me[2] and x.me[2] > 0 and " " .. x.me[2] or "")) or x.done and "The roll is over" or ""
-    f.state:SetText(st); f.state:SetShown(not ask); f.state:SetTextColor(1, 0.82, 0.48)
-    -- who rolled: first names (all of it is in the tooltip), as many lines as it needs
-    local l = {}
-    for _, k in ipairs({ 1, 4, 2, 0 }) do
-      local t = {}
-      for _, w in ipairs(x.who) do if w[2] == k then t[#t + 1] = (tostring(w[1]):match("^%S+") or w[1]) .. (w[3] and w[3] > 0 and " " .. w[3] or "") end end
-      if t[1] then l[#l + 1] = "|cffffd27a" .. TYPE_NAME[k] .. "|r  " .. table.concat(t, ", ") end
+    -- (the winner's full name if there's room, else the first, else without "won with")
+    local by = x.won and x.wonBy
+    if by and st:sub(1, #by[1]) == by[1] then
+      local rest, first, room = st:sub(#by[1] + 1), tostring(by[1]):match("^%S+") or by[1], look == "small" and W - 84 or W - 38
+      local tint = select(4, classCol(by[2])) and classHex(by[2]) or nil
+      for _, t in ipairs({ { by[1], rest }, { first, rest }, { first, (rest:gsub("^ won with", ":")) }, { first, (rest:gsub("^ won with .-(%d*)$", ": %1")) } }) do
+        st = (tint and tint .. t[1] .. "|r" or t[1]) .. t[2]
+        f.state:SetText(st)
+        if (tonumber(clean(f.state:GetStringWidth())) or 0) <= room then break end
+      end
     end
-    f.who:SetShown(c.rwWho and look ~= "small" and l[1] ~= nil); f.who:SetTextColor(own.Ink(0.79, 0.72, 0.67))
-    f.who:SetWidth(W - 20); f.who:SetText(table.concat(l, "\n"))
-    local wh = f.who:IsShown() and math.ceil(max(#l * 13, tonumber(clean(f.who:GetStringHeight())) or 0)) + 8 or 0
+    f.state:SetText(st); f.state:SetShown(not ask); f.state:SetTextColor(own.Ink(1, 0.82, 0.48))
+    -- who rolled: first names (all of it is in the tooltip), as many lines as it needs
+    local l, marked = {}, false
+    for _, k in ipairs({ 1, 4, 2, 0 }) do
+      local t = { TYPE_NAME[k] }
+      for _, w in ipairs(x.who) do if w[2] == k then t[#t + 1] = { (tostring(w[1]):match("^%S+") or tostring(w[1])) .. (w[3] and w[3] > 0 and " " .. w[3] or ""), w[4], w[5] }; if w[5] then marked = true end end end
+      if t[2] then l[#l + 1] = t end
+    end
+    local list = c.rwWho and look ~= "small" and l[1] ~= nil
+    f.who:SetShown(list)
+    local wh = f.who:Put(l, W - 20) + 8
+    if not list then wh = 0 end
+    -- the winner has a border: the name in the list, or what it says about the winner when it isn't there (it's you, or there's no list)
+    f.ring:SetShown((x.won and x.won ~= NOBODY and not (list and marked)) and true or false)
+    if f.ring:IsShown() then
+      f.ring:Paint(); f.ring:ClearAllPoints()
+      f.ring:SetSize(min(look == "small" and W - 44 or W - 20, (tonumber(clean(f.state:GetStringWidth())) or #st * 6) + 18), 20)
+      if look == "small" then f.ring:SetPoint("LEFT", f.state, "LEFT", -8, 0) else f.ring:SetPoint("CENTER", f.state, "CENTER", 0, 0) end
+    end
     local foot = c.rwBar and 20 or 10                      -- (kept when the roll is over: the window doesn't jump)
     f.btns[1]:SetEnabled(x.need ~= false); f.btns[2]:SetEnabled(x.greed ~= false or x.trans); f.btns[2]:SetText(x.trans and "Transmog" or "Greed")
     local h
@@ -582,7 +715,7 @@ function L.drawRolls()
       local bw = (W - 32) / 3
       for k, b in ipairs(f.btns) do b:SetSize(bw, 24); b:SetPoint("TOPLEFT", 10 + (k - 1) * (bw + 6), -58) end
       f.state:SetJustifyH("CENTER"); f.state:SetPoint("TOPLEFT", 10, -64); f.state:SetPoint("RIGHT", -10, 0)
-      f.who:SetJustifyH("LEFT"); f.who:SetPoint("TOPLEFT", 10, -90)
+      f.who:SetPoint("TOPLEFT", 10, -90)
       h = 82 + wh + foot
     elseif look == "cards" then
       f.icon:SetSize(52, 52); f.icon:SetPoint("TOP", 0, -12); f.secs:SetPoint("TOPRIGHT", -11, -12)
@@ -592,7 +725,7 @@ function L.drawRolls()
       local bw = (W - 28) / 3
       for k, b in ipairs(f.btns) do b:SetSize(bw, 24); b:SetPoint("TOPLEFT", 10 + (k - 1) * (bw + 4), -top) end
       f.state:SetJustifyH("CENTER"); f.state:SetPoint("TOPLEFT", 10, -(top + 6)); f.state:SetPoint("RIGHT", -10, 0)
-      f.who:SetJustifyH("LEFT"); f.who:SetPoint("TOPLEFT", 10, -(top + 32))
+      f.who:SetPoint("TOPLEFT", 10, -(top + 32))
       h = top + 24 + wh + foot
     else
       f.icon:SetSize(28, 28); f.icon:SetPoint("TOPLEFT", 8, -8); f.secs:SetPoint("TOPRIGHT", -10, -16)
@@ -720,17 +853,24 @@ local function news(enc, key, d)
   if not x then for _, o in ipairs(rolls) do if not o.drop and not o.ex and o.link == link and (not over or o.me or o.done) then x = o; o.drop, o.enc, o.key = tag, enc, key break end end end
   if not x then return end
   x.who = {}
+  local w = type(d.winner) == "table" and d.winner
+  local first, guid = w and clean(w.playerName), w and clean(w.playerGUID)
   for _, p in ipairs(type(d.rollInfos) == "table" and d.rollInfos or {}) do
     local how, name = STATE[clean(p.state)], clean(p.playerName)
     if how and name then
-      if clean(p.isSelf) then x.me = { how, tonumber(clean(p.roll)) } else x.who[#x.who + 1] = { S.Short(name), how, tonumber(clean(p.roll)) } end
+      if clean(p.isSelf) then x.me = { how, tonumber(clean(p.roll)) }
+      else
+        local id = clean(p.playerGUID)
+        local won = first and (guid and id and guid == id or not (guid and id) and first == name) or false
+        x.who[#x.who + 1] = { S.Short(name), how, tonumber(clean(p.roll)), clean(p.playerClass), won }
+      end
     end
   end
-  local w = type(d.winner) == "table" and d.winner
-  if w and clean(w.playerName) then
+  if first then
+    x.wonBy = not clean(w.isSelf) and { S.Short(first), clean(w.playerClass) } or nil
     x.won = clean(w.isSelf) and "You won it" or S.Short(clean(w.playerName)) .. " won" .. (tonumber(clean(w.roll)) and " with " .. (TYPE_NAME[STATE[clean(w.state)] or -1] or "") .. " " .. clean(w.roll) or "")
     x.done = GetTime()
-  elseif clean(d.allPassed) then x.won, x.done = "Everybody passed", GetTime()
+  elseif clean(d.allPassed) then x.won, x.done = NOBODY, GetTime()
   elseif x.done and waits(x) then x.done = nil end       -- (you had rolled before this told us the others still can)
 end
 function L.rollNews(enc, key)
@@ -753,7 +893,7 @@ function L.exampleRolls(still)
   rollFrame(); place(rw, "rwPoint", 0, 200)
   for i = #rolls, 1, -1 do if rolls[i].ex then table.remove(rolls, i) end end
   local l = example()
-  for i = 1, 2 do local e = l[i]; rolls[#rolls + 1] = { ex = true, id = -i, r = e.r, link = e.link, name = e.name, icon = e.icon, count = e.count, quality = i == 1 and 2 or 3, max = 20000, left = 20000, ends = GetTime() + 20, still = still, who = still and i == 1 and { { "Tamsin", 1, 62 }, { "Orrik", 2, 88 }, { "Baresh", 2, 41 }, { "Moogo", 2, 7 } } or {} } end
+  for i = 1, 2 do local e = l[i]; rolls[#rolls + 1] = { ex = true, id = -i, r = e.r, link = e.link, name = e.name, icon = e.icon, count = e.count, quality = i == 1 and 2 or 3, max = 20000, left = 20000, ends = GetTime() + 20, still = still, who = still and i == 1 and { { "Tamsin", 1, 62, "PRIEST" }, { "Orrik", 2, 88, "WARRIOR" }, { "Baresh", 2, 41, "SHAMAN" }, { "Moogo", 2, 7, "DRUID" } } or {} } end
   L.drawRolls()
 end
 
@@ -1297,6 +1437,9 @@ L.WINDOWS = {
     hide = function() for i = #rolls, 1, -1 do if rolls[i].ex then table.remove(rolls, i) end end; if rw then place(rw, "rwPoint", 0, 200); L.drawRolls() end end,
     reset = function() if rw then place(rw, "rwPoint", 0, 200) end end,
     size = function() return rw.w or 300, rw.h or 100 end, top = function() return L.c().rwGrow == "up" and (rw.h or 40) - 40 or 0 end },
+  { key = "rnPoint", part = "rw", name = "Roll about to end", off = function() return not L.c().rwWarn end, frame = function() return rn end,
+    show = function() rollWarn(10, hex(3) .. "Your item|r"); putRollWarn() end,
+    hide = function() if rn then rn:Hide(); putRollWarn() end end, reset = function() if rn then putRollWarn() end end },
   { key = "wfPoint", part = "wf", name = "Bags almost full: badge", off = function() return not L.c().wfBadge end, frame = function() return wf and wf.badge end,
     show = function() if not wf then buildWarn() end; putBadge(); wf.badge.icon:SetVertexColor(0.94, 0.7, 0.27, 1); wf.badge.dot:SetVertexColor(0.94, 0.7, 0.27, 1); wf.badge.n:SetText(5); wf.badge:Show() end,
     hide = function() if wf then wf.badge:Hide(); putBadge() end end, reset = function() if wf then putBadge() end end },

@@ -26,7 +26,7 @@ local DEF = {
   lw = false, lwLook = "list", lwAt = "mouse", lwWhy = true, lwPrice = true, lwAll = true, lwShut = true, lwSize = 1,
   lf = false, lfDo = "leave", lfQ = { [0] = "leave", [1] = "take", [2] = "take", [3] = "take" }, lfMin = 0, lfStack = 0, lfPurpose = true, lfSkin = true,
   lfTell = true, lfWhen = "always", lfOwn = true, lfAsk = true, rules = {}, keep = {}, never = {},
-  rw = false, rwLook = "bars", rwGrow = "down", rwWide = 300, rwBar = true, rwWho = true, rwHint = true, rwEdge = true, rwPass = false,
+  rw = false, rwLook = "bars", rwGrow = "down", rwWide = 300, rwBar = true, rwWho = true, rwHint = true, rwEdge = true, rwPass = false, rwWarn = true,
   wf = false, wfAt = 5, wfBadge = true, wfBanner = true, wfGlow = true, wfSound = true, wfLast = true, wfCity = true,
   fb = false, fbLook = "window", fbOpen = true, fbTake = true, fbN = 3, fbMarks = true, fbStack = true,
   ds = false, dsPrice = "higher", dsAsk = true, dsProf = true, dsClass = true, dsAlt = true,
@@ -34,7 +34,7 @@ local DEF = {
   ipah = true, ipMin = 5, ipdis = false, ipkey = true, ipopen = true, ipevent = false, ipTip = true, ipMark = true, ipRow = true, ipCard = true,
   li = false, liRate = true, liFrom = true, liZone = true, liVend = true, liAh = true, liUse = true, liMob = true, liWhen = "shift",
   -- how big the windows are (the layout: LootLayout.lua), and its grid
-  rwSize = 1, wfSize = 1, wnSize = 1, fbSize = 1, lfSize = 1, clSize = 1, cdSize = 1, edGrid = true, edSnap = false, edStep = 32,
+  rwSize = 1, rnSize = 1, wfSize = 1, wnSize = 1, fbSize = 1, lfSize = 1, clSize = 1, cdSize = 1, edGrid = true, edSnap = false, edStep = 32,
 }
 L.DEF = DEF
 local ONLY = { lwLook = "list cards tiles", lwAt = "mouse own", lfDo = "leave delete", lfWhen = "always low", rwLook = "bars cards small", rwGrow = "down up side", fbLook = "window strip bag",
