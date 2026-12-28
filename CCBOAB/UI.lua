@@ -544,12 +544,18 @@ function UI:Line(parent, w)
   return t
 end
 
+-- a value, or a function that gives it. (Not "type(v) == 'function' and v() or v": when it gives nothing, that is the function itself)
+local function value(v, ...)
+  if type(v) == "function" then return (v(...)) end
+  return v
+end
+
 function UI:Tip(frame, title, lines)
   frame:HookScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     local g = UI:Theme().gold
-    GameTooltip:SetText(type(title) == "function" and title() or title or "", g[1], g[2], g[3])
-    local l = type(lines) == "function" and lines() or lines
+    GameTooltip:SetText(value(title) or "", g[1], g[2], g[3])
+    local l = value(lines)
     if type(l) == "string" then l = { l } end
     for _, line in ipairs(l or {}) do GameTooltip:AddLine(line, 1, 1, 1, true) end
     GameTooltip:Show()
@@ -794,7 +800,7 @@ function UI:Menu(anchor, items)
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       local g = th.gold
       GameTooltip:SetText(it.text or "", g[1], g[2], g[3])
-      GameTooltip:AddLine(type(it.tip) == "function" and it.tip() or it.tip, 1, 1, 1, true)
+      GameTooltip:AddLine(value(it.tip) or "", 1, 1, 1, true)
       GameTooltip:Show()
     end or nil)
     mb:SetScript("OnLeave", it.tip and function() GameTooltip:Hide() end or nil)
@@ -843,7 +849,7 @@ function UI:Dropdown(parent, w, options, selected, onSelect)
   d:SetScript("OnEnter", function(self) self.__hot = true; paint(self) end)
   d:SetScript("OnLeave", function(self) self.__hot = false; paint(self) end)
   d.options = options
-  function d:GetOptions() return type(self.options) == "function" and self.options() or self.options end
+  function d:GetOptions() return value(self.options) or {} end
   function d:SetValue(v)
     self.value = v
     for _, o in ipairs(self:GetOptions() or {}) do
