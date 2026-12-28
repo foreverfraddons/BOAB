@@ -444,6 +444,7 @@ local function answer(x, how)
 end
 -- names in the colour of their class; the winner's has a border round it (user 2026-12-28)
 local PLAIN, WON = { 0.79, 0.72, 0.67 }, { 1, 0.82, 0.48 }
+local NUMBER, DARKER = { 0.6, 0.66, 0.72 }, { 0, 0, 0 }                    -- (what somebody rolled: no class has this one)
 local function classCol(class)
   local c = type(class) == "string" and ((rawget(_G, "CUSTOM_CLASS_COLORS") or {})[class] or (RAID_CLASS_COLORS or {})[class])
   if type(c) == "table" and c.r then return c.r, c.g, c.b, true end
@@ -462,7 +463,7 @@ local function whoList(f)
   local w = CreateFrame("Frame", nil, f); w.fs, w.text = {}, ""
   w.ring = ring(w)
   function w:GetText() return self.text end
-  -- lines: { { "Greed", { name, class, won }, ... }, ... }. How high it is
+  -- lines: { { "Greed", { name, class, won, number }, ... }, ... }. How high it is
   function w:Put(lines, width)
     local n, y, all = 0, 0, {}
     self.ring:Hide()
@@ -481,19 +482,22 @@ local function whoList(f)
       local r, g, b = own.Ink(1, 0.82, 0.48)
       local x, t = piece(l[1], r, g, b, 0, 0)
       local gap, words = 8, {}
+      local num = own.Bright() and DARKER or NUMBER
+      local tint = string.format("|cff%02x%02x%02x", num[1] * 255 + 0.5, num[2] * 255 + 0.5, num[3] * 255 + 0.5)
       for k = 2, #l do
         local p, more = l[k], k < #l
         r, g, b = own.Ink(classCol(p[2]))
+        local said = p[1] .. (p[4] and " " .. tint .. p[4] .. "|r" or "")
         if p[3] then
-          x, t = piece(p[1], r, g, b, x, max(gap, 7))
+          x, t = piece(said, r, g, b, x, max(gap, 7))
           self.ring:ClearAllPoints(); self.ring:SetPoint("TOPLEFT", t, "TOPLEFT", -4, 2); self.ring:SetPoint("BOTTOMRIGHT", t, "BOTTOMRIGHT", 4, -2)
           self.ring:Paint(); self.ring:Show()
           gap = 9
         else
-          x = piece(p[1] .. (more and "," or ""), r, g, b, x, gap)
+          x = piece(said .. (more and "," or ""), r, g, b, x, gap)
           gap = 4
         end
-        words[#words + 1] = p[1]
+        words[#words + 1] = p[1] .. (p[4] and " " .. p[4] or "")
       end
       all[#all + 1] = l[1] .. "  " .. table.concat(words, ", ")
     end
@@ -597,7 +601,7 @@ local function tick()
   L.drawRollWarn()
 end
 -- The last ten seconds of a roll you haven't chosen anything in (user 2026-12-28): words across the screen until you do, or it's over
-local rn
+local rn, said, saidAt = nil, nil, 0
 local function putRollWarn()
   if L.c().rnPoint then place(rn, "rnPoint") else rn:SetScale(size("rnPoint")); rn:ClearAllPoints(); rn:SetPoint("TOP", UIParent, "TOP", 0, -66) end          -- (above the banner of the full bags)
 end
@@ -640,7 +644,11 @@ function L.drawRollWarn()
   if not soon then if rn then rn:Hide() end return end
   local l = {}
   for i = 1, min(#due, 2) do l[i] = hex(due[i].quality) .. (due[i].name or "?") .. "|r" end
-  rollWarn(math.ceil(soon / 1000), table.concat(l, ", ") .. (#due > 2 and " and " .. #due - 2 .. " more" or ""))
+  local secs = math.ceil(soon / 1000)
+  -- the countdown of a raid's pull timer, once a second (user 2026-12-28)
+  local now = GetTime()
+  if L.c().rwSound and (said ~= secs or now - saidAt > 1.5) and now - saidAt > 0.5 then said, saidAt = secs, now; sound(KIT.UI_COUNTDOWN_TIMER or 158565) end
+  rollWarn(secs, table.concat(l, ", ") .. (#due > 2 and " and " .. #due - 2 .. " more" or ""))
 end
 function L.drawRolls()
   if not rw then return end
@@ -689,7 +697,7 @@ function L.drawRolls()
     local l, marked = {}, false
     for _, k in ipairs({ 1, 4, 2, 0 }) do
       local t = { TYPE_NAME[k] }
-      for _, w in ipairs(x.who) do if w[2] == k then t[#t + 1] = { (tostring(w[1]):match("^%S+") or tostring(w[1])) .. (w[3] and w[3] > 0 and " " .. w[3] or ""), w[4], w[5] }; if w[5] then marked = true end end end
+      for _, w in ipairs(x.who) do if w[2] == k then t[#t + 1] = { tostring(w[1]):match("^%S+") or tostring(w[1]), w[4], w[5], w[3] and w[3] > 0 and w[3] or nil }; if w[5] then marked = true end end end
       if t[2] then l[#l + 1] = t end
     end
     local list = c.rwWho and look ~= "small" and l[1] ~= nil

@@ -323,6 +323,7 @@ function L.page(p, kit)
   tick("Time left", { val("rwBar"), put("rwBar", show) }); tick("Who rolled what", { val("rwWho"), put("rwWho", show) }, "The game only tells for bosses.")
   tick("Say what the item is for", { val("rwHint"), put("rwHint", show) }); tick("Border in the item's colour", { val("rwEdge"), put("rwEdge", show) })
   tick("Warn me 10 seconds before the end", "rwWarn", "Words across the screen when a roll is about to end and you haven't chosen yet. Move them with \"Edit layout\".")
+  tick("Raid countdown sound with it", "rwSound", "One for every second, like the countdown before a pull.")
   tick("Pass by itself on what I can't use", "rwPass", "Only when the game doesn't let you roll Need and it's red for you: another class's gear, a recipe you know...")
   note("Drag a roll to move them all.", 18)
 

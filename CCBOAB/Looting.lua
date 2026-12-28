@@ -26,7 +26,7 @@ local DEF = {
   lw = false, lwLook = "list", lwAt = "mouse", lwWhy = true, lwPrice = true, lwAll = true, lwShut = true, lwSize = 1,
   lf = false, lfDo = "leave", lfQ = { [0] = "leave", [1] = "take", [2] = "take", [3] = "take" }, lfMin = 0, lfStack = 0, lfPurpose = true, lfSkin = true,
   lfTell = true, lfWhen = "always", lfOwn = true, lfAsk = true, rules = {}, keep = {}, never = {},
-  rw = false, rwLook = "bars", rwGrow = "down", rwWide = 300, rwBar = true, rwWho = true, rwHint = true, rwEdge = true, rwPass = false, rwWarn = true,
+  rw = false, rwLook = "bars", rwGrow = "down", rwWide = 300, rwBar = true, rwWho = true, rwHint = true, rwEdge = true, rwPass = false, rwWarn = true, rwSound = true,
   wf = false, wfAt = 5, wfBadge = true, wfBanner = true, wfGlow = true, wfSound = true, wfLast = true, wfCity = true,
   fb = false, fbLook = "window", fbOpen = true, fbTake = true, fbN = 3, fbMarks = true, fbStack = true,
   ds = false, dsPrice = "higher", dsAsk = true, dsProf = true, dsClass = true, dsAlt = true,
