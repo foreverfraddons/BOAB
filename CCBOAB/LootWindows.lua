@@ -563,14 +563,32 @@ local function newRoll(i)
     self.n:SetText(n and n > 1 and n or "")
   end
   f.icon = ic; ic:EnableMouse(true); ic:RegisterForDrag("LeftButton")
-  ic:SetScript("OnDragStart", f:GetScript("OnDragStart")); ic:SetScript("OnDragStop", f:GetScript("OnDragStop"))
-  ic:SetScript("OnEnter", function(self)
+  local moved                                           -- (letting go after moving the window isn't a click)
+  ic:SetScript("OnDragStart", function(self) moved = true; f:GetScript("OnDragStart")(self) end); ic:SetScript("OnDragStop", f:GetScript("OnDragStop"))
+  -- Shift-click: a link in the chat, Ctrl-click: try it on, whatever the game has for it (user 2026-12-29: "Can't preview or link items")
+  ic.hasItem = 1
+  ic:SetScript("OnMouseDown", function() moved = nil end)
+  ic:SetScript("OnMouseUp", function(self, btn)
+    local x = f.x
+    if moved or btn ~= "LeftButton" or not x or not self:IsMouseOver() or not (IsModifiedClick and IsModifiedClick()) or not HandleModifiedItemClick then return end
+    local link = x.link or not x.ex and GetLootRollItemLink and clean(GetLootRollItemLink(x.id))
+    if link then HandleModifiedItemClick(link) end
+  end)
+  -- (filled again while the mouse is there, as the game's own: another roll moved up, or Shift to compare)
+  function ic:UpdateTooltip()
     if not f.x then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    if f.x.ex or f.x.kept or not pcall(GameTooltip.SetLootRollItem, GameTooltip, f.x.id) then pcall(GameTooltip.SetHyperlink, GameTooltip, f.x.link or "item:" .. (f.x.r and f.x.r.id or 0)) end
+    -- (a roll you've answered or that is over: the game may not know it any more, and shows nothing)
+    local ok = not (f.x.ex or f.x.kept or f.x.me or f.x.done) and pcall(GameTooltip.SetLootRollItem, GameTooltip, f.x.id)
+    if ok and GameTooltip.NumLines and clean(GameTooltip:NumLines()) == 0 then ok = false; GameTooltip:SetOwner(self, "ANCHOR_RIGHT") end
+    if not ok then pcall(GameTooltip.SetHyperlink, GameTooltip, f.x.link or "item:" .. (f.x.r and f.x.r.id or 0)) end
     GameTooltip:Show()
+  end
+  ic:SetScript("OnEnter", function(self)
+    self:UpdateTooltip()
+    if CursorOnUpdate then self:SetScript("OnUpdate", CursorOnUpdate) end      -- (the magnifying glass while Ctrl is held)
   end)
-  ic:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  ic:SetScript("OnLeave", function(self) self:SetScript("OnUpdate", nil); GameTooltip:Hide(); if ResetCursor then ResetCursor() end end)
   f.name, f.hint, f.state, f.who, f.secs = UI:Text(f, ""), UI:Text(f, "", "small"), UI:Text(f, "", "small"), whoList(f), UI:Text(f, "", "small", "RIGHT")
   f.state:SetWordWrap(false); f.ring = ring(f)
   f.btns = {}
