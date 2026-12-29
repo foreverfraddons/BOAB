@@ -99,14 +99,19 @@ function L.db(now)
     if type(D) ~= "table" then return nil end
     L.stale()
   end
+  -- (in three parts, each kept when it's whole: if the game stops one halfway because it takes too long, that one is done again)
   if not ix then
-    ix = { use = {}, quest = {}, rep = {}, event = {}, box = {} }
+    local new = { use = {}, quest = {}, rep = {}, event = {}, box = {} }
     for _, r in pairs(type(D.recipe) == "table" and D.recipe or {}) do
       if type(r) == "table" and r.s then for item in pairs(type(r.re) == "table" and r.re or {}) do
-        local u = ix.use[item]; if not u then u = {}; ix.use[item] = u end
+        local u = new.use[item]; if not u then u = {}; new.use[item] = u end
         u[r.s] = (u[r.s] or 0) + 1
       end end
     end
+    ix = new
+  end
+  if not ix.quests then
+    ix.quest, ix.rep, ix.event = {}, {}, {}
     for q, x in pairs(type(D.qx) == "table" and D.qx or {}) do
       local f = D.qflag and D.qflag[q] or ""
       if type(x) == "table" and not f:find("u") and not (D.qgone and D.qgone[q]) then
@@ -116,7 +121,11 @@ function L.db(now)
         end end
       end
     end
+    ix.quests = true
+  end
+  if not ix.boxes then
     for _, r in pairs(type(D.idrop) == "table" and D.idrop or {}) do for i = 1, #r - 1, 2 do ix.box[r[i]] = true end end
+    ix.boxes = true
   end
   return D, ix
 end

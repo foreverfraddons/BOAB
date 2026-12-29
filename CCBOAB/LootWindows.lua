@@ -408,7 +408,10 @@ local rw, rolls = nil, {}                              -- rolls: { id, link, r, 
 local TYPE_NAME = { [0] = "Pass", [1] = "Need", [2] = "Greed", [3] = "Disenchant", [4] = "Transmog" }
 local BTN = { { 1, "Need", { 0.56, 0.81, 0.48 } }, { 2, "Greed", { 0.94, 0.84, 0.54 } }, { 0, "Pass", { 0.85, 0.65, 0.6 } } }
 -- the game's own roll windows can't be seen or clicked while B.O.A.B.'s are on
-local quiet, had = {}, {}                              -- had: the rolls B.O.A.B. has shown
+-- (user 2026-12-29: "In game loot roll is showing up sometimes for a second then disappearing and our is appearing after": it was only
+-- hidden once B.O.A.B.'s own was drawn. Now it's hidden at once, and only comes back if B.O.A.B. hasn't got one up by then)
+local quiet, had, wait, over = {}, {}, {}, {}          -- had: the rolls B.O.A.B. has shown; wait: until when it may take to show one; over: ended before it could
+local LATE = 0.8
 local function mouseOff(f, l)
   if f.IsMouseEnabled and f:IsMouseEnabled() then l[#l + 1] = f; f:EnableMouse(false) end
   if f.GetChildren then for _, x in ipairs({ f:GetChildren() }) do mouseOff(x, l) end end
@@ -416,17 +419,31 @@ end
 local function hush(f)
   -- (one that B.O.A.B. doesn't show stays: there must always be a window to roll in)
   local id = clean(f.rollID)
-  local on = S.db and L.c().rw and (id == nil or had[id]) or false
+  local on = S.db and L.c().rw and (id == nil or had[id] or (wait[id] or 0) > GetTime()) or false
   if on then quiet[f] = quiet[f] or {}; f:SetAlpha(0); mouseOff(f, quiet[f])
   elseif quiet[f] then f:SetAlpha(1); for _, x in ipairs(quiet[f]) do x:EnableMouse(true) end; quiet[f] = nil end
 end
-for i = 1, 4 do
-  local f = rawget(_G, "GroupLootFrame" .. i)
-  if type(f) == "table" and f.HookScript then f:HookScript("OnShow", function(self) pcall(hush, self) end) end
-end
-local adopt
+local adopt, addRoll
 local function hushFrames()
   for i = 1, 4 do local f = rawget(_G, "GroupLootFrame" .. i); if type(f) == "table" and f.IsShown and f:IsShown() then pcall(hush, f) end end
+end
+-- a roll begins: the game's window is out of sight now, ours is asked for a few times, and if there's none in the end the game's is back
+local function expect(id, time)
+  if not id or had[id] or wait[id] or not (S.db and L.c().rw) then return end
+  wait[id] = GetTime() + LATE
+  -- (the late ones: the game has no window either while it doesn't know the item)
+  for _, s in ipairs({ 0, 0.15, 0.4, 1, 2, 4, 8, 15 }) do
+    C_Timer.After(s, function()
+      if had[id] or over[id] then return end
+      if s >= 1 and (not GetLootRollTimeLeft or (tonumber(clean(GetLootRollTimeLeft(id))) or 0) <= 0) then return end
+      addRoll(id, time)
+    end)
+  end
+  C_Timer.After(LATE + 0.05, hushFrames)
+end
+for i = 1, 4 do
+  local f = rawget(_G, "GroupLootFrame" .. i)
+  if type(f) == "table" and f.HookScript then f:HookScript("OnShow", function(self) pcall(expect, clean(self.rollID), clean(self.rollTime)); pcall(hush, self) end) end
 end
 function L.hushAll()
   if S.db and L.c().rw then adopt() end                  -- (switched on in the middle of a roll: ours first)
@@ -650,7 +667,8 @@ function L.drawRollWarn()
   if L.c().rwSound and (said ~= secs or now - saidAt > 1.5) and now - saidAt > 0.5 then said, saidAt = secs, now; sound(KIT.UI_COUNTDOWN_TIMER or 158565) end
   rollWarn(secs, table.concat(l, ", ") .. (#due > 2 and " and " .. #due - 2 .. " more" or ""))
 end
-function L.drawRolls()
+local again = 0                                        -- draws that failed, one after the other
+local function drawRolls()
   if not rw then return end
   local c = L.c()
   local look, n = c.rwLook, #rolls
@@ -662,7 +680,13 @@ function L.drawRolls()
   local W = max(180, min(460, tonumber(c.rwWide) or 300))
   if look == "cards" then W = max(170, W * 0.62) elseif look == "small" then W = max(210, W * 0.8) end
   local at, high = 0, 0
-  for i, x in ipairs(rolls) do
+  local function one(i, x)
+    -- (new: the window first, what it's for right after. Looking that up can take a moment, so before anything here is touched)
+    local why, col = "", { 0.7, 0.7, 0.7 }
+    if x.r and x.r.id and not x.new then
+      local ok, w, wc = pcall(L.why, x.r)
+      if ok then why, col = w, wc else S.report(w) end
+    end
     local f = rw.rows[i] or newRoll(i)
     f.x = x
     local qr, qg, qb = K.qColor(x.quality)
@@ -675,8 +699,6 @@ function L.drawRolls()
     for _, t in ipairs({ f.icon, f.name, f.hint, f.state, f.who, f.secs }) do t:ClearAllPoints() end
     f.icon:Set(x.icon, x.quality, x.count)
     f.name:SetText(hex(x.quality) .. (x.name or "") .. "|r"); f.name:SetWordWrap(false)
-    local why, col = "", { 0.7, 0.7, 0.7 }
-    if x.r and x.r.id then why, col = L.why(x.r) end
     f.hint:SetText(why); f.hint:SetTextColor(own.Ink(col[1], col[2], col[3])); f.hint:SetWordWrap(look == "cards")
     f.hint:SetShown(c.rwHint and look ~= "small"); f.name:SetShown(look ~= "small")
     local ask = not x.me and not x.done
@@ -747,12 +769,36 @@ function L.drawRolls()
     elseif c.rwGrow == "side" then f:SetPoint("TOPLEFT", rw, "TOPLEFT", at, 0); at = at + W + 6
     else f:SetPoint("TOPLEFT", rw, "TOPLEFT", 0, -at); at = at + h + 6 end
     f:Show()
+    if not x.ex then had[x.id] = true end
+  end
+  -- (each by itself: one that can't be drawn is hidden, and its roll is the game's window's again)
+  local bad
+  for i, x in ipairs(rolls) do
+    local ok, err = pcall(one, i, x)
+    if not ok then
+      bad = bad or err
+      if rw.rows[i] then rw.rows[i]:Hide(); rw.rows[i].x = nil end
+      if not x.ex then
+        had[x.id] = nil
+        -- (the first time: out of sight while it's tried again)
+        if again == 0 then wait[x.id] = GetTime() + LATE; C_Timer.After(LATE + 0.05, hushFrames) end
+      end
+    end
   end
   for i = n + 1, #rw.rows do rw.rows[i]:Hide(); rw.rows[i].x = nil end
   -- (all of them together, for the layout)
   if c.rwGrow == "side" then rw.w, rw.h = at - 6, high else rw.w, rw.h = W, at - 6 end
-  for _, x in ipairs(rolls) do if not x.ex then had[x.id] = true end end
   hushFrames()
+  if bad then error(bad, 0) end
+end
+-- if a window can't be drawn, it's tried again
+function L.drawRolls()
+  local ok, err = pcall(drawRolls)
+  if ok then again = 0 return end
+  pcall(hushFrames)
+  again = again + 1
+  if again <= 3 then C_Timer.After(0.2 * again, function() L.drawRolls() end) end
+  S.report(err)
 end
 local function rollFrame()
   if rw then return end
@@ -765,8 +811,9 @@ local function rollFrame()
   -- (user 2026-12-26: "Escape closed loot roll, shouldn't.") Nothing but the end of the rolls closes it: if anything else does, it comes back
   rw:HookScript("OnHide", function(self) if self.want and not self:IsShown() then C_Timer.After(0, function() if self.want and #rolls > 0 then L.drawRolls() end end) end end)
 end
-local function addRoll(id, time)
+function addRoll(id, time)
   if not S.db or not L.c().rw then return end
+  expect(id, time)
   local at
   for i, x in ipairs(rolls) do if x.id == id and not x.ex then if not x.kept then return end; at = i end end
   local ok, tex, name, count, q, _, need, greed, _, _, _, _, _, trans = pcall(GetLootRollItemInfo, id)
@@ -781,25 +828,26 @@ local function addRoll(id, time)
   time = tonumber(clean(time)) or C_Loot and C_Loot.GetLootRollDuration and tonumber(clean(C_Loot.GetLootRollDuration(id))) or 60000
   rollFrame()
   local x = { id = id, link = link, r = r, name = clean(name), icon = clean(tex), count = clean(count), quality = clean(q), need = clean(need) and true or false, greed = clean(greed) and true or false,
-    trans = clean(trans) and true or false, max = time, left = time, who = {} }
+    trans = clean(trans) and true or false, max = time, left = time, who = {}, new = true }
   local left = GetLootRollTimeLeft and tonumber(clean(GetLootRollTimeLeft(id))) or 0
   x.ends = GetTime() + (left > 0 and min(left, time) or time) / 1000
   rolls[#rolls + 1] = x
-  if L.c().rwPass and not x.need and r and K.cant(r) then answer(x, 0) end
   L.drawRolls()
+  if L.c().rwPass and not x.need and r and K.cant(r) then answer(x, 0) end
+  C_Timer.After(0, function() x.new = nil; L.drawRolls() end)
 end
-S:On("START_LOOT_ROLL", function(_, id, time) addRoll(id, time) end)
+S:On("START_LOOT_ROLL", function(_, id, time) if over[id] then over[id], wait[id], had[id] = nil, nil, nil end; addRoll(id, time) end)
 -- The game says this as soon as YOU have rolled, not only when the roll is over: while the others still can, it stays (if you wanted it
 -- and the game tells who rolls what, see below), until somebody has won it or the time is up
 local function waits(x) return x.me and x.me[1] ~= 0 and x.drop and not x.won and x.ends > GetTime() or false end
-S:On("CANCEL_LOOT_ROLL", function(_, id) for _, x in ipairs(rolls) do if x.id == id and not x.ex and not x.done and not waits(x) then x.done = GetTime() end end; L.drawRolls() end)
+S:On("CANCEL_LOOT_ROLL", function(_, id) over[id] = true; for _, x in ipairs(rolls) do if x.id == id and not x.ex and not x.done and not waits(x) then x.done = GetTime() end end; L.drawRolls() end)
 -- "it will bind to you": nothing is rolled until you say yes, so the buttons are back in case you don't
 S:On("CONFIRM_LOOT_ROLL", function(_, id) for _, x in ipairs(rolls) do if x.id == id and not x.ex then x.me = nil end end; L.drawRolls() end)
 S:On("CONFIRM_DISENCHANT_ROLL", function(_, id) for _, x in ipairs(rolls) do if x.id == id and not x.ex then x.me = nil end end; L.drawRolls() end)
 if hooksecurefunc and type(rawget(_G, "ConfirmLootRoll")) == "function" then
   hooksecurefunc("ConfirmLootRoll", function(id, how) for _, x in ipairs(rolls) do if x.id == id and not x.ex then x.me = { tonumber(how) or 1 } end end; L.drawRolls() end)
 end
-S:On("CANCEL_ALL_LOOT_ROLLS", function() for i = #rolls, 1, -1 do if not rolls[i].ex then table.remove(rolls, i) end end; L.drawRolls() end)
+S:On("CANCEL_ALL_LOOT_ROLLS", function() for id in pairs(wait) do over[id] = true end; for i = #rolls, 1, -1 do if not rolls[i].ex then table.remove(rolls, i) end end; L.drawRolls() end)
 function adopt()
   if not S.db or not L.c().rw or not GetActiveLootRollIDs then return end
   local ok, l = pcall(GetActiveLootRollIDs)
