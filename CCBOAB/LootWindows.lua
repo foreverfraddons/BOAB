@@ -1360,20 +1360,36 @@ function L.mark(b, r)
   local n = 0
   if c.ip and c.ipMark and not r.empty and r.id and not b.bibBar then
     b.bibUses = b.bibUses or {}
+    -- a stack: its number has the bottom right corner, so they go up the left side, from above the number if that is a long one
+    -- (user 2026-12-29: "I can't see how many cloth I have")
+    local up, most = nil, 3
+    local num = b.bibCount
+    if (tonumber(r.count) or 1) > 1 and num then
+      local text = tostring(num:GetText() or "")
+      local long = max(tonumber(clean(num:GetStringWidth())) or 0, #text * 6)
+      up = (b:GetWidth() or 36) - 5 - long < 15 and 13 or 1       -- (the game has it 5 in from the right)
+      most = max(1, min(3, math.floor(((b:GetHeight() or 36) + 1 - up - 14) / 10) + 1))
+      -- (the top left corner has the coin of junk, or the item level)
+      if most > 1 and (b.bibCoin and b.bibCoin:IsShown() or (tostring(b.bibLvl and b.bibLvl:GetText() or "") ~= "")) then most = most - 1 end
+    end
     for _, u in ipairs(L.uses(r)) do
-      if n >= 3 then break end
+      if n >= most then break end
       n = n + 1
       local m = b.bibUses[n]
       if not m then
         m = b:CreateTexture(nil, "OVERLAY", nil, 5)
-        m:SetSize(14, 14); m:SetPoint("BOTTOMLEFT", 1 + (n - 1) * 10, 1)
+        m:SetSize(14, 14)
         b.bibUses[n] = m
       end
+      m:ClearAllPoints()
+      if up then m:SetPoint("BOTTOMLEFT", 1, up + (n - 1) * 10) else m:SetPoint("BOTTOMLEFT", 1 + (n - 1) * 10, 1) end
       local t = L.TYPE[u[1]]
       m:SetTexture(t.pic); m:SetVertexColor(t.col[1], t.col[2], t.col[3], 1); m:Show()
     end
   end
   for i = n + 1, b.bibUses and #b.bibUses or 0 do b.bibUses[i]:Hide() end
+  -- (and the number is always on top of them)
+  if n > 0 and b.bibCount and not b.bibOver then b.bibOver = true; pcall(b.bibCount.SetDrawLayer, b.bibCount, "OVERLAY", 6) end
   L.numberOn(b, r)
 end
 function L.numberOn(b, r)
